@@ -1315,7 +1315,7 @@ class DynamicCardBatchPrompter:
     RETURN_TYPES = ("STRING", "INT", "INT", "BOOLEAN")
     RETURN_NAMES = ("CURRENT_PROMPT", "CARD_INDEX", "TOTAL_CARDS", "HAS_NEXT")
     FUNCTION = "get_prompt"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def get_prompt(self, prompt_list, batch_index=0, rerender_card=-1, override_prompt="",
                    force_rerun=False):
@@ -1575,7 +1575,7 @@ class StoryboardProjectSave:
     RETURN_NAMES = ("PROJECT_FILE", "RUN_DIR", "AUDIO_PATH", "STORYBOARD_DATA")
     FUNCTION = "save_project"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Saves the approved timeline so the next workflow can load it."
 
     @classmethod
@@ -1678,7 +1678,7 @@ class StoryboardProjectLoad:
                     "RUN_DIR", "AUDIO_PATH", "FULL_LYRICS", "SEGMENT_COUNT")
     FUNCTION = "load_project"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Loads the timeline saved by workflow 1."
 
     @classmethod
@@ -1764,7 +1764,7 @@ class MusicVideoStatus:
     RETURN_NAMES = ("STATUS", )
     FUNCTION = "report"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Shows which step the music video pipeline is on and what to do next."
 
     @classmethod
@@ -1939,7 +1939,7 @@ class StoryboardCardSaver:
     RETURN_NAMES = ("SAVE_REPORT", )
     FUNCTION = "save_card"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Saves the rendered keyframe card for this index into the project card folder."
 
     def save_card(self, images, card_index, storyboard_data, run_dir, filename=""):
@@ -2001,7 +2001,7 @@ class StoryboardCardLoader:
     RETURN_NAMES = ("CARD_IMAGES", "CARDS_FOUND", "DECK_REPORT")
     FUNCTION = "load_cards"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Loads all storyboard cards rendered so far into a single batch."
 
     @classmethod
@@ -2196,7 +2196,7 @@ class StageMemoryCleaner:
     RETURN_TYPES = (ANY, )
     RETURN_NAMES = ("PASSTHROUGH", )
     FUNCTION = "clean_memory"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def clean_memory(self, passthrough_data, stage_name="Stage Transition: Clear VRAM"):
         _stage_cleanup(f"StageMemoryCleaner: {stage_name}")
@@ -2231,7 +2231,7 @@ class AudioLyricsSegmenter(ForceRerunMixin):
     RETURN_TYPES = ("STRING", "INT", "STRING")
     RETURN_NAMES = ("STORYBOARD_DATA", "SEGMENT_COUNT", "AUDIO_PATH")
     FUNCTION = "segment_audio"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def segment_audio(self, target_duration_sec, whisper_mode, audio=None, audio_path="", custom_lyrics="", force_rerun=False):
         typed_path = _resolve_audio_path(audio_path)
@@ -2398,7 +2398,7 @@ class SongTimelineReview(ForceRerunMixin):
                     "SEGMENT_COUNT")
     FUNCTION = "review_timeline"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Step 1 checkpoint: review the song-to-timeline mapping, optionally retime "
                    "segments, then approve to let the storyboard step run.")
 
@@ -2504,7 +2504,7 @@ class StoryboardCardReview(ForceRerunMixin):
     RETURN_NAMES = ("CARD_IMAGES", "CARD_REPORT")
     FUNCTION = "review_cards"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Step 2 checkpoint: verify every storyboard card rendered, then approve to "
                    "start LTX 2.5 video generation.")
 
@@ -2638,7 +2638,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "CARD_COUNT")
     FUNCTION = "generate_prompts"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def generate_prompts(self, storyboard_data, subject, setting, visual_style, motion_style,
                          image_generator_model, prompt_approach=PROMPT_APPROACHES[0],
@@ -4746,7 +4746,7 @@ class StoryboardReferencesRender:
                     "SHEET_LAYOUT", "REFERENCE_COUNT", "REFERENCE_REPORT")
     FUNCTION = "render_refs"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Renders every reference in the plan as a turnaround sheet. "
                    "REFERENCE_IMAGES is the primary view of each reference, in plan order, "
                    "for attaching to cards; REFERENCE_SHEET is every angle.")
@@ -4875,7 +4875,7 @@ class StoryboardReferenceSaver:
     RETURN_NAMES = ("IMAGES", "REFERENCES_DIR", "SAVE_REPORT")
     FUNCTION = "save_references"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Saves every reference angle into <run>/references/ as a named sheet."
 
     def save_references(self, images, sheet_layout, run_dir):
@@ -4974,7 +4974,7 @@ class StoryboardCardsRender:
     RETURN_NAMES = ("CARD_IMAGES", "CARD_COUNT", "CARD_REPORT")
     FUNCTION = "render_all"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Renders all N+1 storyboard cards in a single queue by expanding into one "
                    "sampler chain per card. CARD_REPORT names the project.json being read and "
                    "prints the exact prompt, reference and seed used for every card.")
@@ -5141,7 +5141,7 @@ class StoryboardCardSelector:
     RETURN_TYPES = ("INT", "STRING", "STRING", "STRING")
     RETURN_NAMES = ("CARD_INDEX", "CARD_PROMPT", "SEGMENT_LYRICS", "CARD_INFO")
     FUNCTION = "select_card"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def select_card(self, storyboard_data, prompt_list, card_index, override_prompt=""):
         data = json.loads(storyboard_data)
@@ -5184,7 +5184,7 @@ class KeyframePairBatcher(ForceRerunMixin):
                     "IS_LAST_SEGMENT", "SEGMENT_INFO", "SEGMENT_INDEX")
     FUNCTION = "get_pair"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def get_pair(self, images, animation_prompts, storyboard_data, segment_index, force_rerun=False):
         # Explicitly unload image generator models before loading video generator (LTX 2.5) models
@@ -5276,7 +5276,7 @@ class GAPLastFrame:
     RETURN_TYPES = ("IMAGE", )
     RETURN_NAMES = ("LAST_FRAME", )
     FUNCTION = "last_frame"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def last_frame(self, images):
         return (images[-1:], )
@@ -5315,7 +5315,7 @@ class SegmentNowRendering:
     RETURN_NAMES = ("START_IMAGE", "END_IMAGE")
     FUNCTION = "announce"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = "Announces the segment now being rendered; passes its two cards through."
 
     def announce(self, start_image, end_image, info, after=None, board="",
@@ -5511,7 +5511,7 @@ class SegmentTable(ForceRerunMixin):
     RETURN_NAMES = ("TABLE", "RENDERED", "TOTAL")
     FUNCTION = "build_table"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Shows every segment with its first/last card, its prompt and its "
                    "rendered clip. Queue it any time; it only reads the run folder.")
 
@@ -5667,7 +5667,7 @@ class LTXSegmentsRender(ForceRerunMixin):
     RETURN_TYPES = ("STRING", "STRING", "INT")
     RETURN_NAMES = ("SEGMENTS_DONE", "RENDER_PLAN", "SEGMENT_COUNT")
     FUNCTION = "render_segments"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Expands into one complete LTX 2.5 chain per segment, rendering "
                    "segments_per_queue segments per queue and skipping clips already on "
                    "disk - queue again to continue the song. Rendering everything in one "
@@ -6139,7 +6139,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     RETURN_TYPES = ("STRING", "STRING", "INT")
     RETURN_NAMES = ("SEGMENTS_DONE", "RENDER_PLAN", "SEGMENT_COUNT")
     FUNCTION = "render_segments"
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Expands into one complete MiniMax H3 chain per segment, rendering "
                    "segments_per_queue segments per queue and skipping clips already on "
                    "disk - queue again to continue the song. SEGMENTS_DONE fires after "
@@ -6438,7 +6438,7 @@ class SegmentVideoSaver(ForceRerunMixin):
     RETURN_NAMES = ("CLIP_PATH", "VIDEO", "REPORT")
     FUNCTION = "save_segment"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     def save_segment(self, video, run_dir, segment_index, storyboard_data=None,
                      force_rerun=False, after=None, per_queue=0, last_frame=None):
@@ -6566,7 +6566,7 @@ class VideoSegmentStitcher(ForceRerunMixin):
     RETURN_NAMES = ("FINAL_VIDEO_PATH", "SEGMENTS_DIR", "REPORT")
     FUNCTION = "stitch_videos"
     OUTPUT_NODE = True
-    CATEGORY = "Geekatplay/VideoClipMaker"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     @staticmethod
     def _run_ffmpeg(cmd):
