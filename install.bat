@@ -3,21 +3,39 @@ REM ===================================================================
 REM  ComfyUI-Music-to-Video - dependency installer (Windows)
 REM  Geekatplay Studio - Vladimir Chopine
 REM
-REM  Run this from inside the node folder. It uses ComfyUI's embedded
-REM  Python when present, otherwise the system Python.
+REM  Run this from inside the node folder. It uses, in this order:
+REM    1. the python.exe you pass:   install.bat D:\path\to\python.exe
+REM    2. the COMFYUI_PYTHON environment variable
+REM    3. ComfyUI's embedded Python, or a comfyui-rocm python_env
+REM    4. the system Python
 REM ===================================================================
 setlocal
 
-set "EMBEDDED_PY=%~dp0..\..\..\python_embeded\python.exe"
+set "PY=%~1"
+if not defined PY set "PY=%COMFYUI_PYTHON%"
+if not defined PY if exist "%~dp0..\..\..\python_embeded\python.exe" set "PY=%~dp0..\..\..\python_embeded\python.exe"
+if not defined PY if exist "%~dp0..\..\python_env\python.exe" set "PY=%~dp0..\..\python_env\python.exe"
+if not defined PY if exist "%~d0\rocm\comfyui\python_env\python.exe" set "PY=%~d0\rocm\comfyui\python_env\python.exe"
+if not defined PY set "PY=python"
+echo Installing with: %PY%
 
-if exist "%EMBEDDED_PY%" (
-    echo Using ComfyUI's embedded Python...
-    "%EMBEDDED_PY%" -m pip install -r "%~dp0requirements.txt"
+REM ComfyUI's launchers ignore packages in the per-user site-packages folder.
+REM Ignore them here too, or pip calls something installed that ComfyUI cannot see.
+set "PYTHONNOUSERSITE=1"
+
+"%PY%" -m pip install -r "%~dp0requirements.txt"
+if errorlevel 1 (
+    echo.
+    echo  Installation FAILED - see the messages above.
+    pause
+    exit /b 1
+)
+
+"%PY%" -c "import sys, torch; sys.exit(0 if torch.version.cuda else 1)" >nul 2>nul
+if errorlevel 1 (
+    echo No NVIDIA build of torch found - skipping the CUDA packages.
 ) else (
-    echo Embedded Python not found - using the system Python.
-    echo If ComfyUI runs in a venv, activate it first, or run:
-    echo    ^<your-python^> -m pip install -r requirements.txt
-    python -m pip install -r "%~dp0requirements.txt"
+    "%PY%" -m pip install -r "%~dp0requirements-cuda.txt"
 )
 
 echo.

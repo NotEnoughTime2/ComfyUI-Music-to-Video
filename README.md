@@ -138,6 +138,22 @@ Then install the dependencies:
 
 Restart ComfyUI. The nodes appear under **Geekatplay/VideoClipMaker**.
 
+### AMD (ROCm)
+
+- `install.bat` skips the CUDA packages when torch is not an NVIDIA build. If it picks the
+  wrong Python, pass yours: `install.bat D:\path\to\python.exe`.
+- Lyric transcription runs on the CPU, because `faster-whisper` has no ROCm support. Vocal
+  separation, the genre model, the prompt writer and all rendering use the GPU.
+
+### Re-queueing continues where you left off
+
+The song analysis, the LLM-written prompts, the reference sheets and every card are saved in
+`output/storyboard_projects/_resume_cache` and reused when nothing that decides them changed.
+This also works after a restart and with ComfyUI's `--cache-none`. Two things to know:
+
+- Keep the seed of the card node on **fixed**. On *increment* every queue asks for new cards.
+- **RERUN this step** on a node ignores its saved result. Deleting the folder resets everything.
+
 ### Requirements
 
 | | |
@@ -451,6 +467,8 @@ ComfyUI-Music-to-Video/
 ├── llm_writer.py               optional local-LLM prompt writer (see prompt_writer)
 ├── requirements.txt            Python dependencies
 ├── pyproject.toml              ComfyUI Registry / Manager metadata
+├── resume_cache.py            On-disk results, so a re-queue continues
+├── requirements-cuda.txt      NVIDIA-only packages
 ├── install.bat                 Windows installer (portable-ComfyUI aware)
 ├── install.sh                  Linux / macOS installer
 ├── web/js/                      status, review, and segment-progress panels

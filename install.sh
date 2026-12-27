@@ -12,6 +12,11 @@ cd "$(dirname "$0")"
 PY="${PYTHON:-python3}"
 echo "Installing with: $PY"
 "$PY" -m pip install -r requirements.txt
+if "$PY" -c "import sys, torch; sys.exit(0 if torch.version.cuda else 1)" 2>/dev/null; then
+    "$PY" -m pip install -r requirements-cuda.txt
+else
+    echo "No NVIDIA build of torch found - skipping the CUDA packages."
+fi
 
 echo
 echo "-------------------------------------------------------------------"

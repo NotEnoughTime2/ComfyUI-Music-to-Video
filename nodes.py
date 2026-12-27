@@ -57,6 +57,18 @@ except ImportError:
     ComfyVideoTypes = None
 
 
+from . import resume_cache
+
+
+def _is_rocm():
+    """
+    True on an AMD build of torch. ROCm answers to torch.cuda.*, so
+    torch.cuda.is_available() alone cannot tell an AMD card from an NVIDIA one.
+    That is fine for torch models, but not for libraries with their own CUDA code.
+    """
+    return bool(getattr(torch.version, "hip", None))
+
+
 # --------------------------------------------------------------------------
 # Geekatplay Studio - Vladimir Chopine
 GAP_AUTHOR = "Geekatplay Studio - Vladimir Chopine"
@@ -846,7 +858,11 @@ def _register_cuda12_dlls():
 def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
     from faster_whisper import WhisperModel  # noqa: F401  (ImportError handled by caller)
 
-    _register_cuda12_dlls()
+    if _is_rocm():
+        # ctranslate2 has no ROCm backend: every CUDA attempt is certain to fail.
+        device = "cpu"
+    else:
+        _register_cuda12_dlls()
 
     attempts = ([("cuda", "float16"), ("cuda", "int8_float16"), ("cuda", "int8"), ("cpu", "int8")]
                 if device == "cuda" else [("cpu", "int8"), ("cpu", "float32")])
@@ -1067,7 +1083,7 @@ def _transcribe_song(audio_path, model_size, lyrics_hint=""):
         + "\n  ".join(problems)
         + "\n[AudioLyricsSegmenter] Falling back to the text in 'custom_lyrics'.\n"
           "[AudioLyricsSegmenter] For real transcription install a backend into ComfyUI's python, e.g.\n"
-          "[AudioLyricsSegmenter]   python_embeded\\python.exe -m pip install faster-whisper\n"
+          "[AudioLyricsSegmenter]   <ComfyUI's python.exe> -m pip install faster-whisper\n"
         + "[AudioLyricsSegmenter] " + "!" * 60
     )
     return [], None
@@ -2140,9 +2156,10 @@ def _memory_warning():
         f"\n LOW COMMIT MEMORY: only {free_commit:.1f} GB of RAM+page-file left."
         "\n Staging a big model needs about TWICE its size in pinned host memory,"
         "\n so this run is likely to die with 'HostBuffer.read_file_slice failed'"
-        "\n followed by a CUDA out-of-memory that kills the prompt worker thread."
+        "\n followed by a GPU out-of-memory that kills the prompt worker thread."
         "\n FIX: restart ComfyUI with --disable-dynamic-vram"
-        "\n      (run_nvidia_gpu_stable_memory.bat), and/or raise the page file."
+        + ("" if _is_rocm() else "\n      (run_nvidia_gpu_stable_memory.bat)")
+        + ", and/or raise the page file."
         "\n" + "!" * 78)
 
 
@@ -2260,6 +2277,20 @@ class AudioLyricsSegmenter(ForceRerunMixin):
 
         _safe_print(f"[AudioLyricsSegmenter] Song source -> {source}  |  duration {total_duration:.2f}s")
 
+        # Transcription does not hear a song the same way twice. Listening again
+        # on the next queue would change the timeline, and with it the run
+        # folder, every prompt and every card - so the first result is kept.
+        cache_key = resume_cache.make_key(
+            "song", song=resume_cache.file_hash(resolved_path),
+            target_duration=float(target_duration_sec), whisper=str(whisper_mode),
+            lyrics=str(custom_lyrics or ""))
+        kept = None if force_rerun else resume_cache.load_json(cache_key)
+        if kept:
+            kept["audio_path"] = resolved_path
+            _safe_print("[AudioLyricsSegmenter] This song was already analysed with these settings - "
+                        "using the saved result. Turn on 'RERUN this step' to listen again.")
+            return (json.dumps(kept, indent=2), len(kept["segments"]), resolved_path)
+
         music = _analyse_music(resolved_path)
         if music:
             _safe_print(f"[AudioLyricsSegmenter] Music: {music['tempo']:.0f} BPM, "
@@ -2349,6 +2380,12 @@ class AudioLyricsSegmenter(ForceRerunMixin):
             "transcript": transcript,
             "segments": segments
         }
+
+        # A missing library or a failed transcription is not worth keeping: the
+        # next queue should get another chance at it.
+        wants_lyrics = bool(whisper_mode) and not whisper_mode.strip().lower().startswith("none")
+        if music and (transcript or backend or not wants_lyrics):
+            resume_cache.save_json(cache_key, storyboard_data)
 
         # Purge transcription model VRAM memory
         if mm is not None:
@@ -2647,6 +2684,24 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
                          llm_seed=0, llm_temperature=0.85):
         data = json.loads(storyboard_data)
+
+        use_llm = str(prompt_writer).startswith("local LLM")
+        cache_key = None
+        if use_llm:
+            cache_key = resume_cache.make_key(
+                "prompts", timeline={k: v for k, v in data.items() if k != "audio_path"},
+                subject=subject, setting=setting, visual_style=visual_style,
+                motion_style=motion_style, image_model=image_generator_model,
+                approach=prompt_approach, global_prompt=global_prompt_override,
+                vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
+                seed=llm_seed, temperature=llm_temperature)
+            kept = None if force_rerun else resume_cache.load_json(cache_key)
+            if kept:
+                _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
+                            "timeline - using the saved result. Turn on 'RERUN this step' or "
+                            "change llm_seed for a new reading.")
+                return {"ui": {"text": (kept[3],)}, "result": tuple(kept)}
+
         segments = data.get("segments", [])
         card_count = data.get("card_count", len(segments) + 1)
         music = data.get("music") or {}
@@ -2660,7 +2715,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         # The local model reads the song and decides WHO, WHERE and every shot
         # in one go - subject, setting and references included, because they
         # only stay consistent if one reading produces all of them.
-        if str(prompt_writer).startswith("local LLM"):
+        if use_llm:
             try:
                 from .llm_writer import write_storyboard
                 card_prompts, animation_prompts, plan, reading = write_storyboard(
@@ -2806,10 +2861,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                 if theme['imagery'] else ""),
                              "prose prompts (Z-Image / FLUX / Qwen)" if image_generator_model in PROSE_MODELS
                              else "tag prompts (SDXL style)"]))
-        return {"ui": {"text": (sheet,)},
-                "result": (json.dumps(card_prompts, indent=2),
-                           json.dumps(animation_prompts, indent=2),
-                           json.dumps(reference_plan, indent=2), sheet, card_count)}
+        result = (json.dumps(card_prompts, indent=2),
+                  json.dumps(animation_prompts, indent=2),
+                  json.dumps(reference_plan, indent=2), sheet, card_count)
+        if writer_used.startswith("local LLM"):     # never keep the fallback
+            resume_cache.save_json(cache_key, result)
+        return {"ui": {"text": (sheet,)}, "result": result}
 
 
 
@@ -4738,7 +4795,9 @@ class StoryboardReferencesRender:
                 # Only used to name the project.json in the report, so you can
                 # see which timeline these references belong to.
                 "storyboard_data": ("STRING", {"forceInput": True}),
-            }
+            },
+            # Lets the image cache see which model files feed this node.
+            "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", "IMAGE", "STRING", "STRING", "INT", "STRING")
@@ -4757,7 +4816,8 @@ class StoryboardReferencesRender:
 
     def render_refs(self, force_rerun, model, clip, vae, reference_plan, width, height,
                     steps, cfg, sampler_name, scheduler, seed, negative_prompt,
-                    views_per_reference=4, storyboard_data=""):
+                    views_per_reference=4, storyboard_data="", workflow_prompt=None,
+                    unique_id=None):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("StoryboardReferencesRender")
@@ -4774,23 +4834,38 @@ class StoryboardReferencesRender:
         sheet = None        # every view of every reference
         layout = []
         total = 0
+        reused = 0
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
 
         for i, ref in enumerate(refs):
             views = _reference_views(ref.get("kind", "character"), views_per_reference)
             for v, (view_key, view_text) in enumerate(views):
                 text = _reference_view_prompt(ref, view_key, view_text)
-                positive = graph.node("CLIPTextEncode", id=f"rpos{i}_{v}", text=text, clip=clip)
-                sampler = graph.node(
-                    "KSampler", id=f"rks{i}_{v}",
-                    # Same seed for every view of one reference: the sampler then
-                    # varies only by the angle in the prompt, which keeps the
-                    # design of the figure steadier across the sheet.
-                    model=model, seed=seed + i * 1000, steps=steps, cfg=cfg,
-                    sampler_name=sampler_name, scheduler=scheduler,
-                    positive=positive.out(0), negative=negative.out(0),
-                    latent_image=latent.out(0), denoise=1.0,
-                )
-                decoded = graph.node("VAEDecode", id=f"rvd{i}_{v}", samples=sampler.out(0), vae=vae)
+                key = resume_cache.make_key(
+                    "image", models=models, prompt=text, negative=negative_prompt,
+                    seed=seed + i * 1000, steps=steps, cfg=cfg, sampler=sampler_name,
+                    scheduler=scheduler, width=width, height=height, denoise=1.0,
+                    start=None) if models else None
+                if key and not force_rerun and resume_cache.has_image(key):
+                    decoded = graph.node("GAPLoadCachedImage", id=f"rload{i}_{v}", key=key)
+                    reused += 1
+                else:
+                    positive = graph.node("CLIPTextEncode", id=f"rpos{i}_{v}", text=text, clip=clip)
+                    sampler = graph.node(
+                        "KSampler", id=f"rks{i}_{v}",
+                        # Same seed for every view of one reference: the sampler then
+                        # varies only by the angle in the prompt, which keeps the
+                        # design of the figure steadier across the sheet.
+                        model=model, seed=seed + i * 1000, steps=steps, cfg=cfg,
+                        sampler_name=sampler_name, scheduler=scheduler,
+                        positive=positive.out(0), negative=negative.out(0),
+                        latent_image=latent.out(0), denoise=1.0,
+                    )
+                    decoded = graph.node("VAEDecode", id=f"rvd{i}_{v}", samples=sampler.out(0), vae=vae)
+                    if key:
+                        decoded = graph.node("GAPStoreCachedImage", id=f"rstore{i}_{v}",
+                                             image=decoded.out(0), key=key)
 
                 layout.append({"index": total, "ref_id": ref["id"], "kind": ref.get("kind", "character"),
                                "name": ref.get("name", ref["id"]), "view": view_key,
@@ -4802,6 +4877,9 @@ class StoryboardReferencesRender:
                 if v == 0:
                     primary = decoded if primary is None else graph.node(
                         "ImageBatch", id=f"rprim{i}", image1=primary.out(0), image2=decoded.out(0))
+
+        _safe_print(f"[StoryboardReferencesRender] {reused} of {total} reference image(s) were "
+                    f"already rendered and are reused; rendering {total - reused}.")
 
         try:
             src_data = json.loads(storyboard_data) if storyboard_data else {}
@@ -4967,7 +5045,9 @@ class StoryboardCardsRender:
                     "tooltip": "How hard each card holds onto its reference image. "
                                "0 = ignore it, 1 = hug it closely (less freedom for the shot).",
                 }),
-            }
+            },
+            # Lets the image cache see which model files feed this node.
+            "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", "INT", "STRING")
@@ -4988,7 +5068,7 @@ class StoryboardCardsRender:
     def render_all(self, force_rerun, model, clip, vae, prompt_list, storyboard_data,
                    width, height, steps, cfg, sampler_name, scheduler, seed,
                    negative_prompt, max_cards, reference_images=None, reference_plan=None,
-                   reference_strength=0.5):
+                   reference_strength=0.5, workflow_prompt=None, unique_id=None):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("StoryboardCardsRender")
@@ -5004,6 +5084,9 @@ class StoryboardCardsRender:
 
         _safe_print(f"[StoryboardCardsRender] Expanding into {count} card renders "
                     f"({width}x{height}, {steps} steps) - this runs them all in one queue.")
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
+        reused = 0
 
         # Which reference does each card build on?
         ref_order, assignment, ref_by_id = [], {}, {}
@@ -5031,10 +5114,16 @@ class StoryboardCardsRender:
         segments = data.get("segments", [])
         card_rows = []
 
+        ref_hashes = {}
+
+        def ref_hash(index):
+            if index not in ref_hashes:
+                ref_hashes[index] = resume_cache.image_hash(reference_images[index])
+            return ref_hashes[index]
+
         combined = None
         for i in range(count):
-            positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
-
+            slot = None
             start = latent
             card_denoise = 1.0
             ref_label = "none - rendered from an empty latent"
@@ -5045,22 +5134,39 @@ class StoryboardCardsRender:
                 ref = ref_by_id.get(rid) or {}
                 ref_label = (f"[{rid}] {ref.get('kind', '?')} - {ref.get('name', rid)} "
                              f"(reference image #{slot})")
+                card_denoise = denoise
+
+            key = resume_cache.make_key(
+                "image", models=models, prompt=prompts[i], negative=negative_prompt,
+                seed=seed + i, steps=steps, cfg=cfg, sampler=sampler_name,
+                scheduler=scheduler, width=width, height=height, denoise=card_denoise,
+                start=None if slot is None else ref_hash(slot)) if models else None
+            cached = bool(key) and not force_rerun and resume_cache.has_image(key)
+
+            if slot is not None and not cached:
                 picked = graph.node("ImageFromBatch", id=f"rp{i}",
                                     image=reference_images, batch_index=slot, length=1)
                 scaled = graph.node("ImageScale", id=f"rs{i}", image=picked.out(0),
                                     upscale_method="lanczos", width=width, height=height,
                                     crop="center")
                 start = graph.node("VAEEncode", id=f"re{i}", pixels=scaled.out(0), vae=vae)
-                card_denoise = denoise
 
-            sampler = graph.node(
-                "KSampler", id=f"ks{i}",
-                model=model, seed=seed + i, steps=steps, cfg=cfg,
-                sampler_name=sampler_name, scheduler=scheduler,
-                positive=positive.out(0), negative=negative.out(0),
-                latent_image=start.out(0), denoise=card_denoise,
-            )
-            decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
+            if cached:
+                decoded = graph.node("GAPLoadCachedImage", id=f"load{i}", key=key)
+                reused += 1
+            else:
+                positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
+                sampler = graph.node(
+                    "KSampler", id=f"ks{i}",
+                    model=model, seed=seed + i, steps=steps, cfg=cfg,
+                    sampler_name=sampler_name, scheduler=scheduler,
+                    positive=positive.out(0), negative=negative.out(0),
+                    latent_image=start.out(0), denoise=card_denoise,
+                )
+                decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
+                if key:
+                    decoded = graph.node("GAPStoreCachedImage", id=f"store{i}",
+                                         image=decoded.out(0), key=key)
             if combined is None:
                 combined = decoded
             else:
@@ -5082,6 +5188,9 @@ class StoryboardCardsRender:
                 f"   lyric     : {_wrap(str(seg.get('lyrics', '-')) if seg else '-', 62, 15)}\n"
                 f"   PROMPT SENT TO THE SAMPLER:\n"
                 + "\n".join("     " + ln for ln in _wrap(prompts[i], 68, 0).split("\n")))
+
+        _safe_print(f"[StoryboardCardsRender] {reused} of {count} card(s) were already rendered "
+                    f"and are reused; rendering {count - reused}.")
 
         report = "\n".join(
             _json_source_rows(data, raw=storyboard_data,
