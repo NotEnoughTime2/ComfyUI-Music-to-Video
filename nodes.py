@@ -2704,15 +2704,30 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
         if use_llm:
-            cache_key = resume_cache.make_key(
-                "prompts", timeline={k: v for k, v in data.items() if k != "audio_path"},
-                subject=subject, setting=setting, visual_style=visual_style,
-                motion_style=motion_style, image_model=image_generator_model,
-                approach=prompt_approach, global_prompt=global_prompt_override,
-                vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
-                seed=llm_seed, temperature=llm_temperature,
-                **({"writer": "server"} if use_server else {}))
+            # Approving the timeline does not change it, so 'approved' stays out of
+            # the key: the prompts read while paused are the ones that get rendered.
+            timeline = {k: v for k, v in data.items() if k not in ("audio_path", "approved")}
+
+            def prompts_key(**approval):
+                return resume_cache.make_key(
+                    "prompts", timeline={**timeline, **approval},
+                    subject=subject, setting=setting, visual_style=visual_style,
+                    motion_style=motion_style, image_model=image_generator_model,
+                    approach=prompt_approach, global_prompt=global_prompt_override,
+                    vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
+                    seed=llm_seed, temperature=llm_temperature,
+                    **({"writer": "server"} if use_server else {}))
+
+            cache_key = prompts_key()
             kept = None if force_rerun else resume_cache.load_json(cache_key)
+            if not kept and not force_rerun:
+                # Results saved before that was fixed. The approved one comes first:
+                # it is the one that cards may already have been rendered from.
+                for approved in (True, False):
+                    kept = resume_cache.load_json(prompts_key(approved=approved))
+                    if kept:
+                        resume_cache.save_json(cache_key, kept)
+                        break
             if kept:
                 _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
                             "timeline - using the saved result. Turn on 'RERUN this step' or "
