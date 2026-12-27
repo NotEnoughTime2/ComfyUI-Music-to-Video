@@ -154,9 +154,11 @@ def request(server, path, payload=None, timeout=LIST_TIMEOUT):
 
 def list_models(server):
     """
-    [{"id", "loaded", "kind"}] for every chat model the server has on disk.
+    [{"id", "loaded", "kind", "build"}] for every chat model the server has on disk.
 
     `kind` says how to free the memory afterwards: "unsloth", "ollama" or "".
+    `build` is the same for two names of one model: Unsloth lists a loaded
+    "repo" at Q4 a second time as "repo:Q4".
     """
     server = normalise_server(server)
     body = request(server, "/v1/models")
@@ -182,7 +184,11 @@ def list_models(server):
         # write prompts on this machine.
         if unsloth and (row.get("task") or "loaded" not in row):
             continue
-        models.append({"id": str(row["id"]), "loaded": bool(row.get("loaded")), "kind": kind})
+        name, quant = str(row["id"]).lower(), str(row.get("quant") or "").lower()
+        if quant and not name.endswith(":" + quant):
+            name += ":" + quant
+        models.append({"id": str(row["id"]), "loaded": bool(row.get("loaded")), "kind": kind,
+                       "build": name})
     return models
 
 
@@ -207,6 +213,8 @@ class ServerWriter:
         self.model_name, self.kind = wanted["id"], wanted["kind"]
 
         _free_comfy_memory()
+        if self.kind == "unsloth":
+            self._clear_others(models, wanted)
         if self.kind == "unsloth" and not wanted["loaded"]:
             print(f"[LLMWriter] Asking {self.server} to load '{self.model_name}'...")
             try:
@@ -222,6 +230,37 @@ class ServerWriter:
         self.unload()
         return False
 
+    def _clear_others(self, models, wanted):
+        """
+        Unload every other chat model first.
+
+        With "keep multiple models loaded" on, Unsloth puts a new model beside
+        the old one, and both would still be there when the renders start.
+        """
+        keep = wanted["build"] if wanted["loaded"] else None
+        done = set()
+        for model in models:
+            if not model["loaded"] or model["build"] == keep or model["build"] in done:
+                continue
+            done.add(model["build"])
+            print(f"[LLMWriter] Unloading '{model['id']}', which was already loaded, to make room "
+                  f"for '{self.model_name}'.")
+            try:
+                request(self.server, "/models/unload", {"model": model["id"]}, 300)
+            except ServerError as exc:
+                raise ServerError(f"'{model['id']}' is loaded in {self.server} and could not be "
+                                  f"unloaded ({exc}). Two models would not leave room for the "
+                                  "renders. Wait for it to finish or unload it there, then queue "
+                                  "again.", exc.status)
+        if done:
+            self._require_unloaded(done)
+
+    def _require_unloaded(self, builds):
+        left = [m["id"] for m in list_models(self.server) if m["loaded"] and m["build"] in builds]
+        if left:
+            raise ServerError(f"{self.server} still has {', '.join(left)} loaded. Unload it there, "
+                              "then queue again.")
+
     def unload(self):
         """Give the memory back before the image and video models need it."""
         try:
@@ -234,7 +273,13 @@ class ServerWriter:
                 print(f"[LLMWriter] '{self.model_name}' may still be in memory on "
                       f"{self.server}. Unload it there if the renders run short.")
                 return
-            print(f"[LLMWriter] Unloaded '{self.model_name}'.")
+            # Ask rather than assume: a server can accept an unload and keep the model.
+            left = [m["id"] for m in list_models(self.server) if m["loaded"]]
+            if left:
+                print(f"[LLMWriter] WARNING: {self.server} still has {', '.join(left)} loaded. "
+                      "Unload it by hand, or the renders may run out of memory.")
+            else:
+                print(f"[LLMWriter] Unloaded '{self.model_name}'.")
         except ServerError as exc:
             print(f"[LLMWriter] WARNING: '{self.model_name}' was NOT unloaded ({exc}). Unload it "
                   "by hand, or the renders may run out of memory.")

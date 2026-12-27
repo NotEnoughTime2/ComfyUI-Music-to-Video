@@ -280,7 +280,9 @@ in another program on this computer. `llm_server` is its address: Unsloth Studio
 
 The node asks for thinking to be off, loads the model if Unsloth has not, and unloads it
 when the prompts are written so the image and video models get the memory back &mdash; also
-when you had loaded it yourself. With servers other than Unsloth Studio and Ollama you
+when you had loaded it yourself. Any other chat model loaded in Unsloth is unloaded first, so
+two never sit in memory together; the log names each one. If one is busy, the queue stops
+instead of cutting it off. With servers other than Unsloth Studio and Ollama you
 have to unload it there. If the server fails, the queue **stops** with the reason
 instead of falling back to the rule tables.
 
