@@ -58,6 +58,7 @@ except ImportError:
 
 
 from . import resume_cache
+from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
 def _is_rocm():
@@ -128,6 +129,7 @@ SUBJECT_MODES = [
 PROMPT_WRITERS = [
     "rule tables (offline, no download)",
     "local LLM (reads the song, needs a model)",
+    "model server (Unsloth Studio, Ollama...)",
 ]
 
 # Instruct checkpoints live here, alongside every other model class. Registered
@@ -2646,7 +2648,10 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                "Local LLM: reads the whole song once and writes every card "
                                "against that reading, so the deck follows THIS song. Needs "
                                "an instruct model and about a minute before Part 2 starts. "
-                               "Falls back to the rule tables if the model cannot be loaded.",
+                               "Falls back to the rule tables if the model cannot be loaded. "
+                               "Model server: the same, written by a bigger model running in "
+                               "Unsloth Studio, Ollama or another OpenAI-style server. It is "
+                               "unloaded afterwards. If the server fails, the queue stops.",
                 }),
             },
             "optional": {
@@ -2656,7 +2661,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "tooltip": "A folder name under ComfyUI/models/LLM wins over a repo id, so "
                                "an offline install never reaches for the network. Any instruct "
                                "('-Instruct' / '-it') checkpoint works; 4B is enough, and a "
-                               "Gemma 3 or Qwen-VL you already have for LTX will do.",
+                               "Gemma 3 or Qwen-VL you already have for LTX will do. "
+                               "'choose model' below lists what you have. With the model "
+                               "server writer this is the server's name for the model.",
                 }),
                 "llm_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
                                      "control_after_generate": True,
@@ -2667,6 +2674,13 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                               "tooltip": "How far the model roams. Below ~0.5 it "
                                                          "repeats itself across cards; above ~1.1 "
                                                          "it starts ignoring the lyrics."}),
+                # New widgets go last: saved workflows store values by position.
+                "llm_server": ("STRING", {
+                    "default": DEFAULT_LLM_SERVER,
+                    "tooltip": "Only used by the model server writer. Unsloth Studio is "
+                               "http://127.0.0.1:8888, Ollama is http://127.0.0.1:11434. An API "
+                               "key does not go here - see 'Model server' in the README.",
+                }),
             }
         }
 
@@ -2682,10 +2696,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          global_prompt_override="", vary_shots=True,
                          subject_mode=SUBJECT_MODES[0], force_rerun=False,
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
-                         llm_seed=0, llm_temperature=0.85):
+                         llm_seed=0, llm_temperature=0.85,
+                         llm_server=DEFAULT_LLM_SERVER):
         data = json.loads(storyboard_data)
 
-        use_llm = str(prompt_writer).startswith("local LLM")
+        use_server = str(prompt_writer).startswith("model server")
+        use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
         if use_llm:
             cache_key = resume_cache.make_key(
@@ -2694,7 +2710,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 motion_style=motion_style, image_model=image_generator_model,
                 approach=prompt_approach, global_prompt=global_prompt_override,
                 vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
-                seed=llm_seed, temperature=llm_temperature)
+                seed=llm_seed, temperature=llm_temperature,
+                **({"writer": "server"} if use_server else {}))
             kept = None if force_rerun else resume_cache.load_json(cache_key)
             if kept:
                 _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
@@ -2720,12 +2737,17 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 from .llm_writer import write_storyboard
                 card_prompts, animation_prompts, plan, reading = write_storyboard(
                     storyboard_data, llm_model, seed=llm_seed,
-                    temperature=llm_temperature, approach=prompt_approach)
+                    temperature=llm_temperature, approach=prompt_approach,
+                    server=llm_server if use_server else None)
                 references, ref_assignment = plan["references"], plan["assignment"]
                 subject, setting = reading["subject"], reading["setting"]
                 subject_source = setting_source = f"written by {llm_model}"
                 writer_used = f"local LLM ({llm_model})"
             except Exception as exc:
+                # Someone who picked a server wants that model. Carrying on with
+                # the tables would spend a whole card render on the wrong prompts.
+                if use_server:
+                    raise
                 # A missing checkpoint, an out-of-memory card or a reply that
                 # will not parse must never take the queue down with it.
                 _safe_print("[StoryboardPromptGenerator] " + "!" * 60)

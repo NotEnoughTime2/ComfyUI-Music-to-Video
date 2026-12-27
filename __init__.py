@@ -39,6 +39,7 @@ from .nodes import (
     StoryboardProjectLoad,
 )
 from .resume_cache import GAPLoadCachedImage, GAPStoreCachedImage
+from .llm_server import register_route
 
 NODE_CLASS_MAPPINGS = {
     "AudioLyricsSegmenter": AudioLyricsSegmenter,
@@ -106,5 +107,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 # Serves web/js/videoclipmaker.js, which renders the status/review text on the
 # canvas. Without it ComfyUI only shows ui.text for its own PreviewAny node.
 WEB_DIRECTORY = "./web"
+
+# The list behind the 'choose model' button on the prompt builder.
+register_route()
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

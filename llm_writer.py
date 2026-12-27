@@ -568,13 +568,15 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
 # --------------------------------------------------------------------------
 
 def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
-                     max_new_tokens=1600, batch_size=BATCH_SIZE, approach=""):
+                     max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None):
     """
     Plan a whole music video with a local instruct model.
 
     Returns (card_prompts, animation_prompts, reference_plan, plan) with the
     same shapes the rule engine produces, so the render nodes downstream do not
     know or care which writer produced them.
+
+    With `server` set, the model runs there instead of in this process.
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -582,8 +584,14 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         raise LLMUnavailable("The timeline has no segments to write prompts for.")
     card_count = int(data.get("card_count") or (len(segments) + 1))
 
-    with LocalWriter(model_name, max_new_tokens=max_new_tokens, seed=seed,
-                     temperature=temperature) as writer:
+    if server:
+        from .llm_server import ServerWriter
+        backend = ServerWriter(server, model_name, seed=seed, temperature=temperature)
+    else:
+        backend = LocalWriter(model_name, max_new_tokens=max_new_tokens, seed=seed,
+                              temperature=temperature)
+
+    with backend as writer:
 
         # --- stage A -------------------------------------------------------
         brief = _song_brief(data)
