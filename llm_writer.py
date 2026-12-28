@@ -32,6 +32,8 @@ import sys
 
 import torch
 
+from . import h3_prompt
+
 try:
     import folder_paths
 except ImportError:
@@ -660,10 +662,159 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
 
 
 # --------------------------------------------------------------------------
+# Stage C - MiniMax H3 only: the motion prompts again, in MiniMax's own format.
+#
+# H3 animates from one card to the next, so its prompt has to describe the way
+# from the first picture to the second. Stage B writes a segment's motion before
+# the next card exists; here both cards are known.
+
+H3_BATCH_SIZE = 4
+
+_STAGE_C_SYSTEM = """You write video prompts for MiniMax H3, in the format its makers recommend.
+
+Each clip of a music video starts on a still picture (Picture 1) and ends on the
+next one (Picture 2). You are given the prompts both pictures were made from, the
+clip's length, the lyric, and a rough idea for the movement. Reply with a single
+JSON array, nothing else. One entry per clip, in the order given:
+
+[
+  {"segment_index": <the number you were given>,
+   "description": "the clip as one continuous shot, 80 to 150 words",
+   "soundscape": "1 or 2 sentences: ambient sound, physical action sounds and
+                  non-verbal human sounds that belong to what is seen"}
+]
+
+How to write "description":
+- Start with the visual style of the pictures, then the opening composition, e.g.
+  "Live-action, cinematic, a medium-wide shot begins in the position and framing
+  established by Picture 1, with ...".
+- Then the path between the pictures: how the subject moves, how the pose changes,
+  what happens to objects, how the light and the composition change. Small, visible,
+  physical steps that fit the clip's length. Do not describe the two still pictures
+  one after the other.
+- End by arriving: the subject and the camera settle into the pose, spacing and
+  composition established by Picture 2 at the end of the shot.
+- One shot only. No cut, no dissolve, no second shot, no timestamps.
+- If the place or the subject differs between the pictures, give a visible way to get
+  there within the shot: the camera passes a wall, the subject walks through a door,
+  the light goes out and returns.
+- Write camera movement as a sentence that says type, then amplitude, then speed, e.g.
+  "The camera pushes in with small amplitude at slow speed toward the letter in her
+  hands." Choose the move that leads from the first framing to the second. Use only
+  these terms:
+""" + "\n".join("    " + row for row in h3_prompt.CAMERA_GUIDE.split("\n")) + """
+- Amplitude is "with small amplitude" or "with large amplitude", speed is "at slow
+  speed" or "at fast speed". Leave either out when it is medium or normal.
+- Concrete things a camera can see. No mood words, no lyrics quoted, no dialogue.
+- Present tense. Write "Picture 1" and "Picture 2" exactly like that.
+"""
+
+
+def _h3_brief(positions, segments, cards):
+    lines = ["CLIPS"]
+    for i in positions:
+        seg = segments[i]
+        lines.append(
+            "  segment_index {idx}: {dur:.1f}s, {section}, energy {energy}\n"
+            "    Picture 1: {first}\n    Picture 2: {last}\n"
+            "    lyric: {lyric}\n    rough idea: {idea}".format(
+                idx=i, dur=float(seg.get("duration", 0.0)),
+                section=str(seg.get("section_label", "") or "-"),
+                energy=seg.get("local_energy", "-"),
+                first=_clean(cards[i]), last=_clean(cards[min(i + 1, len(cards) - 1)]),
+                lyric=_clean(seg.get("lyrics") or "(instrumental)", 240),
+                idea=_clean(seg.get("_idea"), 500) or "-"))
+    return "\n".join(lines)
+
+
+def _validate_stage_c(obj, positions, strict):
+    """Descriptions by clip. `strict` also asks for what the guide asks for."""
+    if isinstance(obj, dict):
+        obj = next((v for v in obj.values() if isinstance(v, list)), [obj])
+    if not isinstance(obj, list):
+        raise ValueError("stage C did not return an array")
+    entries = [raw for raw in obj if isinstance(raw, dict)]
+    out = {}
+    for position, raw in enumerate(entries):
+        text = _clean(raw.get("description"), 1800)
+        if len(text) == 1800 and ". " in text:
+            text = text[:text.rfind(". ") + 1]
+        if not text:
+            continue
+        try:
+            idx = int(raw.get("segment_index"))
+        except (TypeError, ValueError):
+            idx = None
+        if idx not in positions:
+            idx = positions[position] if position < len(positions) else None
+        if idx is None or idx in out:
+            continue
+        if strict and not h3_prompt.names_camera_move(text):
+            raise ValueError(f"clip {idx} names no camera movement from MiniMax's list")
+        if strict and re.search(r"\b(cuts to|\[Shot 2\])", text, re.I):
+            raise ValueError(f"clip {idx} contains a cut")
+        out[idx] = (text, _clean(raw.get("soundscape"), 400))
+    missing = [i for i in positions if i not in out]
+    if missing:
+        raise ValueError(f"no usable entry for clip(s) {missing}")
+    return out
+
+
+def write_h3_motions(writer, segments, cards, ideas, music=None, direction=""):
+    """One MiniMax H3 prompt per segment, from a writer that is already loaded."""
+    segments = [dict(seg, _idea=ideas[i] if i < len(ideas) else "")
+                for i, seg in enumerate(segments)]
+    prompts = []
+    for start in range(0, len(segments), H3_BATCH_SIZE):
+        positions = list(range(start, min(start + H3_BATCH_SIZE, len(segments))))
+        user = _h3_brief(positions, segments, cards)
+        if direction:
+            user += "\n\n" + direction
+        got = None
+        for attempt in range(2):
+            reply = writer.chat(_STAGE_C_SYSTEM, user,
+                                max_new_tokens=450 * len(positions) + 200,
+                                seed_offset=5000 + start + attempt)
+            try:
+                got = _validate_stage_c(extract_json(reply), positions, strict=attempt == 0)
+                break
+            except Exception as exc:
+                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]} "
+                            f"attempt {attempt + 1} unusable ({exc}).")
+        if got is None:
+            raise LLMUnavailable("The model could not write the MiniMax H3 prompts for clips "
+                                 f"{positions[0]}-{positions[-1]}.")
+        for i in positions:
+            description, soundscape = got[i]
+            prompts.append(h3_prompt.build(
+                description, soundscape,
+                h3_prompt.describe_music(music, segments[i].get("local_energy"))))
+        _safe_print(f"[LLMWriter] Wrote MiniMax H3 prompts {len(prompts)}/{len(segments)}.")
+    return prompts
+
+
+def _open_writer(model_name, seed, temperature, max_new_tokens=1600, server=None):
+    if server:
+        from .llm_server import ServerWriter
+        return ServerWriter(server, model_name, seed=seed, temperature=temperature)
+    return LocalWriter(model_name, max_new_tokens=max_new_tokens, seed=seed,
+                       temperature=temperature)
+
+
+def rewrite_motions_for_h3(storyboard_data, cards, ideas, model_name, seed=0,
+                           temperature=0.85, server=None, direction=""):
+    """Stage C on its own, for cards that were written earlier."""
+    data = json.loads(storyboard_data)
+    with _open_writer(model_name, seed, temperature, server=server) as writer:
+        return write_h3_motions(writer, data.get("segments") or [], cards, ideas,
+                                data.get("music"), direction)
+
+
+# --------------------------------------------------------------------------
 
 def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                      max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None,
-                     direction="", no_people=False, follow_song=False):
+                     direction="", no_people=False, follow_song=False, h3=False):
     """
     Plan a whole music video with a local instruct model.
 
@@ -674,7 +825,9 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
     With `server` set, the model runs there instead of in this process.
     `direction` (see build_direction) goes last in every message, where a model
     weighs it most. `follow_song` lets the song pick each card's framing instead
-    of the rule that neighbouring cards must differ.
+    of the rule that neighbouring cards must differ. `h3` also writes the motion
+    prompts for MiniMax H3, into plan["h3_motions"]; that is None when they failed,
+    so the cards are not lost with them.
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -682,14 +835,7 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         raise LLMUnavailable("The timeline has no segments to write prompts for.")
     card_count = int(data.get("card_count") or (len(segments) + 1))
 
-    if server:
-        from .llm_server import ServerWriter
-        backend = ServerWriter(server, model_name, seed=seed, temperature=temperature)
-    else:
-        backend = LocalWriter(model_name, max_new_tokens=max_new_tokens, seed=seed,
-                              temperature=temperature)
-
-    with backend as writer:
+    with _open_writer(model_name, seed, temperature, max_new_tokens, server) as writer:
 
         # --- stage A -------------------------------------------------------
         brief = _song_brief(data)
@@ -767,6 +913,16 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
             shots.update(got)
             _safe_print(f"[LLMWriter] Wrote segments {indices[0]}-{indices[-1]} "
                         f"({len(shots)}/{len(work)}).")
+
+        if h3:
+            try:
+                plan["h3_motions"] = write_h3_motions(
+                    writer, segments, [shots[i]["card"] for i in range(card_count)],
+                    [shots[i]["motion"] for i in range(len(segments))],
+                    data.get("music"), direction)
+            except (RuntimeError, KeyError) as exc:
+                plan["h3_motions"] = None
+                _safe_print(f"[LLMWriter] The MiniMax H3 prompts were not written: {exc}")
 
     # --- assemble the same outputs the rule engine returns ------------------
     character_id = next((r["id"] for r in plan["references"] if r["kind"] == "character"),

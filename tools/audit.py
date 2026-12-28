@@ -341,6 +341,97 @@ for i in range(9):
 check("H3 is not requested for a finished song",
       MM.check_lazy_status(storyboard_data=long_song, run_dir=rd8) == [])
 
+# ---- MiniMax H3 prompt format ------------------------------------------------
+h3 = importlib.import_module(os.path.basename(PACK) + ".h3_prompt")
+FIELDS = [h3.DESCRIPTION + " [Shot 1] ", "\n\n" + h3.SOUNDSCAPE + " ", "\n\n" + h3.MUSIC + " "]
+
+
+def h3_shaped(text):
+    places = [text.find(field) for field in FIELDS]
+    return -1 not in places and places == sorted(places)
+
+
+h3_flow = {"1": {"class_type": "MiniMaxSegmentsRender"}}
+ltx_flow = {"1": {"class_type": "LTXSegmentsRender"}}
+for ap in n.PROMPT_APPROACHES:
+    for mode in (n.SUBJECT_MODES[0], n.SUBJECT_MODES[-1]):
+        kw = dict(prompt_approach=ap, subject_mode=mode)
+        as_ltx = gen.generate_prompts(sd, "", "", "", "", "Z-Image", workflow_prompt=ltx_flow, **kw)["result"]
+        as_h3 = gen.generate_prompts(sd, "", "", "", "", "Z-Image", workflow_prompt=h3_flow, **kw)["result"]
+        label = "%s / %s: " % (ap.split(" ")[0], mode.split(" ")[0])
+        moves = json.loads(as_h3[1])
+        check(label + "H3 prompts have MiniMax's three fields", all(map(h3_shaped, moves)), moves[0])
+        check(label + "H3 prompts use MiniMax's camera terms", all(map(h3.names_camera_move, moves)), moves[0])
+        check(label + "H3 prompts lead from Picture 1 to Picture 2",
+              all("Picture 1" in m and "Picture 2" in m for m in moves), moves[0])
+        check(label + "cards do not depend on the video model", as_ltx[0] == as_h3[0])
+        check(label + "LTX prompts stay plain", not any("Picture 1" in m or h3.is_h3_prompt(m)
+                                                         for m in json.loads(as_ltx[1])))
+check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
+check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
+
+sent = [mnodes[x]["inputs"] for x in mtypes["MiniMaxH3ImageToVideo"]]
+check("H3 is told the clip's real length",
+      all("with the %.2f-second mark" % (node["length"] / 24) in node["prompt"] for node in sent),
+      sent[0]["prompt"])
+check("a plain prompt from an older run is put into the format",
+      all(h3_shaped(node["prompt"]) for node in sent), sent[0]["prompt"])
+long_h3 = h3.build("Live-action, cinematic, " + "the camera pans left. " * 150, "Rain.", "N/A")
+check("H3 prompts are never trimmed", h3.finish(long_h3, 5).endswith(long_h3))
+
+
+class FakeWriter:
+    """Answers like a model: one unusable first reply, then good ones."""
+    calls = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def chat(self, system, user, max_new_tokens=0, seed_offset=0):
+        FakeWriter.calls += 1
+        ids = [int(x) for x in re.findall(r"segment_index (\d+)", user)]
+        if system == lw._STAGE_A_SYSTEM:
+            return json.dumps({"subject": "a woman", "setting": "a pier"})
+        if system != lw._STAGE_C_SYSTEM:
+            return json.dumps([{"segment_index": i, "card": "CARD%d" % i, "motion": "idea%d" % i} for i in ids])
+        if seed_offset == 5000:
+            return json.dumps([{"segment_index": i, "description": "She walks."} for i in ids])
+        pairs = re.findall(r"Picture 1: (\S+).*\n    Picture 2: (\S+)", user)
+        return json.dumps([{"segment_index": i, "soundscape": "Waves.",
+                            "description": "[Shot 1] Live-action, cinematic, %s to %s. The camera "
+                                           "pans left at slow speed." % pairs[k]}
+                           for k, i in enumerate(ids)])
+
+
+store = {}
+kept_io = (n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer)
+n.resume_cache.load_json, n.resume_cache.save_json = store.get, store.__setitem__
+lw._open_writer = lambda *a, **k: FakeWriter()
+
+
+def ask(flow, **kw):
+    FakeWriter.calls = 0
+    out = gen.generate_prompts(sd, "", "", "", "", "Z-Image", prompt_writer=n.PROMPT_WRITERS[2],
+                               llm_model="fake", workflow_prompt=flow, **kw)["result"]
+    return out[0], json.loads(out[1]), FakeWriter.calls
+
+
+ltx_cards, ltx_moves, _ = ask(ltx_flow)
+check("LLM: LTX gets the model's plain motion", ltx_moves == ["idea0", "idea1", "idea2"], ltx_moves)
+h3_cards, h3_moves, used = ask(h3_flow)
+check("LLM: H3 for saved cards rewrites only the motion", h3_cards == ltx_cards and used == 2, used)
+check("LLM: every H3 clip sees its first and last card",
+      all("CARD%d to CARD%d" % (i, i + 1) in m.replace(".", "") for i, m in enumerate(h3_moves)), h3_moves)
+check("LLM: H3 format, one shot label", all(h3_shaped(m) and m.count("[Shot") == 1 for m in h3_moves))
+check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))
+check("LLM: LTX is still served its own", ask(ltx_flow)[1:] == (ltx_moves, 0))
+fresh = ask(h3_flow, llm_seed=1)
+check("LLM: a new set for H3 is written in one session", fresh[2] == 4 and all(map(h3_shaped, fresh[1])), fresh[2])
+n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer = kept_io
+
 # ---- report ----------------------------------------------------------------
 print("")
 print("=" * 70)

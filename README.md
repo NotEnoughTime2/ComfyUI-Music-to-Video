@@ -43,6 +43,8 @@ adapted to run on AMD GPUs with ROCm.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
+- **[MiniMax's prompt format for H3](#prompts-for-minimax-h3):** motion prompts for MiniMax H3
+  follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
   prompt node, now reach the LLM.
 
@@ -318,6 +320,26 @@ be mixed with the new prompts.
 *Follow the song* works with every writer. A model is given the loudness of the whole song and
 decides for itself; the rule tables work it out from each segment's energy. Anything about
 framing in `llm_instructions` is added to it.
+
+#### Prompts for MiniMax H3
+
+MiniMax publishes a [prompt guide](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/references/base-en.txt)
+for H3. This pack gives H3 a first and a last frame, so it follows the part called FL2VA:
+
+- a first line that ties both pictures to the clip's real length, added by the render node;
+- `integrated_multimodal_description`, one continuous shot that leads from Picture 1 to Picture 2;
+- `overall_soundscape` and `non_diegetic_music`. The final video uses your song, not H3's sound,
+  but H3 expects these fields.
+
+Camera moves use MiniMax's terms: type, amplitude and speed, as in *the camera pushes in with
+small amplitude at slow speed*. With an LLM writer these prompts are an extra pass, in which the
+model sees the cards at both ends of each clip. The rule tables pick the move that leads from one
+framing to the next.
+
+`video_model` on the prompt node decides: **auto** writes for H3 when the workflow has the MiniMax
+render node, otherwise for LTX. In a Part 1 workflow, which has no render node, choose it yourself.
+Switching it keeps the cards. A run saved with plain motion prompts still renders; the
+render node puts them into the three fields as they are.
 
 #### Model server
 
