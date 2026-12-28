@@ -15,6 +15,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -191,6 +193,58 @@ check("MiniMax expansion builds N segments",
 check("MiniMax frame counts 5+17k",
       all((mnodes[x]["inputs"]["length"] - 5) % 17 == 0
           for x in mtypes.get("MiniMaxH3ImageToVideo", [])))
+
+# ---- 4b. clips stay on the song ---------------------------------------------
+# Real cut points from a 172 s song. Rendering the NEAREST valid length left
+# every clip 1-3 frames short, and the video finished 3.8 s before the song.
+cuts = [0.0, 5.69, 11.68, 17.69, 23.71, 29.7, 35.69, 41.68, 47.21, 53.2, 59.21, 65.2, 71.19,
+        77.18, 83.2, 89.19, 94.69, 100.7, 106.67, 112.69, 118.7, 124.69, 130.68, 136.19,
+        142.2, 148.19, 154.18, 160.19, 166.19, 172.0]
+song = [dict(segment_index=i, start_time=a, end_time=b, duration=round(b - a, 2), lyrics="x",
+             section_type="verse") for i, (a, b) in enumerate(zip(cuts, cuts[1:]))]
+for chained in (True, False):
+    so = MM.render_segments(False, "M", "C", "V", "A", torch.zeros((len(song) + 1, 32, 32, 3)),
+                            json.dumps(["p"] * len(song)), json.dumps({"segments": song}),
+                            tempfile.mkdtemp(prefix="audit_time_"), 768, 512, 24, 5, 8,
+                            "res_multistep", "simple", segments_per_queue=len(song),
+                            seamless_chain=chained)["expand"]
+    part = {k.split(".")[-1]: v["inputs"] for k, v in so.items()}
+    tag = "chained" if chained else "from cards"
+    cut = [part["cut%d" % i] for i in range(len(song))]
+    check("H3 clips fill the song exactly, " + tag, sum(c["length"] for c in cut) == 172 * 24)
+    check("H3 renders enough frames for every clip, " + tag,
+          all(c["batch_index"] + c["length"] <= part["cond%d" % i]["length"]
+              for i, c in enumerate(cut)))
+    check("H3 drops the repeated first frame, " + tag,
+          [c["batch_index"] for c in cut] == [0] + [int(chained)] * (len(song) - 1))
+    check("H3 hands on the last kept frame, " + tag,
+          all(part["hand%d" % i]["batch_index"] == c["length"] - 1 for i, c in enumerate(cut)))
+
+if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+    def ff(*args):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)
+
+    three = song[:3]
+    want = [n._segment_frames(seg, 24)[1] for seg in three]
+    for label, lengths in (("exact clips are joined", want),
+                           ("short and long clips are fitted", [141, 158, 141])):
+        rd9 = tempfile.mkdtemp(prefix="audit_join_")
+        os.makedirs(os.path.join(rd9, "clips"))
+        wav = os.path.join(rd9, "song.wav")
+        ff("-f", "lavfi", "-i", "sine=440:duration=20", wav)
+        for i, count in enumerate(lengths):
+            ff("-f", "lavfi", "-i", "testsrc=s=64x64:r=24", "-f", "lavfi", "-i", "sine=300",
+               "-frames:v", str(count), "-t", str(count / 24), "-pix_fmt", "yuv420p",
+               os.path.join(rd9, "clips", "clip_%03d.mp4" % i))
+        final = cm["VideoSegmentStitcher"]().stitch_videos(
+            wav, "video", "x", "final.mp4", storyboard_data=json.dumps({"segments": three}),
+            run_dir=rd9)["result"][0]
+        got = [n._probe_video_frames(os.path.join(rd9, "segments", "segment_%03d.mp4" % i))
+               for i in range(3)]
+        check("final cut: %s" % label, [g and g[0] for g in got] == want
+              and n._probe_video_frames(final)[0] == sum(want), (got, want))
+        check("final cut keeps the song's length: %s" % label,
+              abs(n._probe_duration(final) - sum(want) / 24) < 0.06, n._probe_duration(final))
 
 # ---- 5. SegmentTable on the newest real run --------------------------------
 root = os.path.join(os.path.dirname(os.path.dirname(PACK)), "output", "storyboard_projects")
