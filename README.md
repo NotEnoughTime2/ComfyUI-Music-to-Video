@@ -331,6 +331,10 @@ for H3. This pack gives H3 a first and a last frame, so it follows the part call
 - `overall_soundscape` and `non_diegetic_music`. The final video uses your song, not H3's sound,
   but H3 expects these fields.
 
+People and objects are named by a short visible description that stays the same, such as *the
+young woman with long black curls*. The `<Subject 1>` tags from MiniMax's other guide are for its
+reference-image mode, which this pack does not use.
+
 Camera moves use MiniMax's terms: type, amplitude and speed, as in *the camera pushes in with
 small amplitude at slow speed*. With an LLM writer these prompts are an extra pass, in which the
 model sees the cards at both ends of each clip. The rule tables pick the move that leads from one

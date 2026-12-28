@@ -367,6 +367,10 @@ for ap in n.PROMPT_APPROACHES:
         check(label + "cards do not depend on the video model", as_ltx[0] == as_h3[0])
         check(label + "LTX prompts stay plain", not any("Picture 1" in m or h3.is_h3_prompt(m)
                                                          for m in json.loads(as_ltx[1])))
+for who, short in (("a lone driver, eyes on the horizon", "the lone driver"),
+                   ("A young woman with long black curls", "the young woman"),
+                   ("", "the subject")):
+    check("subject phrase: %r" % who, h3.subject_phrase(who) == short, h3.subject_phrase(who))
 check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
 check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
 
@@ -399,6 +403,7 @@ class FakeWriter:
             return json.dumps([{"segment_index": i, "card": "CARD%d" % i, "motion": "idea%d" % i} for i in ids])
         if seed_offset == 5000:
             return json.dumps([{"segment_index": i, "description": "She walks."} for i in ids])
+        FakeWriter.subjects = "SUBJECTS" in user and "a woman" in user
         pairs = re.findall(r"Picture 1: (\S+).*\n    Picture 2: (\S+)", user)
         return json.dumps([{"segment_index": i, "soundscape": "Waves.",
                             "description": "[Shot 1] Live-action, cinematic, %s to %s. The camera "
@@ -426,6 +431,7 @@ check("LLM: H3 for saved cards rewrites only the motion", h3_cards == ltx_cards 
 check("LLM: every H3 clip sees its first and last card",
       all("CARD%d to CARD%d" % (i, i + 1) in m.replace(".", "") for i, m in enumerate(h3_moves)), h3_moves)
 check("LLM: H3 format, one shot label", all(h3_shaped(m) and m.count("[Shot") == 1 for m in h3_moves))
+check("LLM: H3 pass is told what the subjects look like", FakeWriter.subjects)
 check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))
 check("LLM: LTX is still served its own", ask(ltx_flow)[1:] == (ltx_moves, 0))
 fresh = ask(h3_flow, llm_seed=1)

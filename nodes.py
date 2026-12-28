@@ -2851,7 +2851,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                         motions = rewrite_motions_for_h3(
                             storyboard_data, json.loads(result[0]), json.loads(result[1]),
                             llm_model, seed=llm_seed, temperature=llm_temperature,
-                            server=llm_server if use_server else None, direction=direction)
+                            server=llm_server if use_server else None, direction=direction,
+                            references=json.loads(result[2]).get("references"))
                     except Exception as exc:
                         if use_server:
                             raise
@@ -3957,6 +3958,7 @@ def _build_h3_motion_prompt(idx, seg, who, setting, motion_style, video_style, s
     no_people = who == "no_people" or subject_mode.startswith("No People")
     beat = seg.get("_story") or {}
     where = beat.get("location_desc") or (setting or "").strip() or "the scene"
+    subject = h3_prompt.subject_phrase(who)
     # "Tracking shot" is a camera move in MiniMax's terms, not a framing.
     shot_a, shot_b = (s.replace("tracking shot from the side", "medium wide side view")
                       for s in (shot_a, shot_b))
@@ -3965,7 +3967,7 @@ def _build_h3_motion_prompt(idx, seg, who, setting, motion_style, video_style, s
     opener = h3_prompt.style_opener(video_style)
     begins = "begins in the position and framing established by Picture 1"
     camera = h3_prompt.camera_move(_shot_tightness(shot_a), _shot_tightness(shot_b), idx, music,
-                                   energy, "" if abstract or no_people else "the subject")
+                                   energy, "" if abstract or no_people else subject)
 
     if abstract:
         a_mood = _TONE_TO_MOOD.get((music or {}).get("emotional_tone", ""), "") or mood
@@ -3990,8 +3992,8 @@ def _build_h3_motion_prompt(idx, seg, who, setting, motion_style, video_style, s
                      f"in {where}.",
                      f"{camera}.",
                      # Story beats are written as "pausing at ...", the others as "walks ...".
-                     f"The subject {'is ' if action.split()[0].endswith('ing') else ''}{action}."]
-            ending = "The subject and the camera"
+                     f"{subject[0].upper() + subject[1:]} {'is ' if action.split()[0].endswith('ing') else ''}{action}."]
+            ending = f"{subject[0].upper() + subject[1:]} and the camera"
         if imagery:
             parts.append("Moving in the shot: " + ", ".join(imagery) + ".")
         recipe = _shot_recipe_smart(idx, music=music)

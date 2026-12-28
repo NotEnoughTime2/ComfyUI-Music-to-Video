@@ -53,6 +53,21 @@ def names_camera_move(text):
     return bool(_CAMERA_RE.search(text or ""))
 
 
+def subject_phrase(who):
+    """
+    "a lone driver, eyes on the horizon" -> "the lone driver".
+
+    With a first and last frame, MiniMax's guide keeps calling a subject by a short
+    visible description. <Subject 1> tags belong to its reference-image mode, and
+    (S1) to someone who speaks or sings.
+    """
+    text = re.split(r",|\.|;| - |\b(?:with|wearing|in|on|at|who|moving|performing|carrying|holding)\b",
+                    _one_line(who), maxsplit=1)[0]
+    # Without an article it may be a name or a sentence, which "the" would break.
+    noun = re.match(r"(?:an?|the|one)\s+(\S.*)", text.strip(), flags=re.I)
+    return f"the {noun[1]}" if noun and len(noun[1].split()) <= 6 else "the subject"
+
+
 def is_h3_prompt(text):
     return str(text or "").lstrip().startswith(DESCRIPTION)
 
@@ -65,6 +80,7 @@ def build(description, soundscape="", music=""):
     """The three fields, from a description with or without its shot label."""
     text = re.sub(r"^\W*(integrated_multimodal_description:)?\s*(\[Shot 1\])?\s*", "",
                   _one_line(description), flags=re.I)
+    text = re.sub(r"<(Picture \d+)>", r"\1", text)      # the guide's spelling for two frames
     if "Picture 2" not in text:
         text = f"{text.rstrip()} {_LANDING}"
     return (f"{DESCRIPTION} [Shot 1] {text}\n\n"

@@ -705,8 +705,13 @@ How to write "description":
 """ + "\n".join("    " + row for row in h3_prompt.CAMERA_GUIDE.split("\n")) + """
 - Say where a larger move ends: "... moves in an arc shot to the left around the
   singer until she faces the camera".
-- Name the subject's clothes, hair and key objects as the picture prompts do. What is
-  not named can change during the clip.
+- Introduce each person with a short phrase that identifies them on sight, then their
+  hair, clothes and position: "the young woman with long black curls, in a patterned
+  shirt and brown corduroy trousers, stands left of the microphone". Take the details
+  from SUBJECTS and the picture prompts, and use the same phrase for that person in
+  every clip. After that write "the young woman" or "she", never "the subject".
+  What is not named can change during the clip. Do the same for key objects.
+- No tags such as <Subject 1> or (S1). They belong to other H3 modes.
 - Amplitude is "with small amplitude" or "with large amplitude", speed is "at slow
   speed" or "at fast speed". Leave either out when it is medium or normal.
 - Concrete things a camera can see. No mood words, no lyrics quoted, no dialogue.
@@ -714,8 +719,12 @@ How to write "description":
 """
 
 
-def _h3_brief(positions, segments, cards):
-    lines = ["CLIPS"]
+def _h3_brief(positions, segments, cards, references=None):
+    lines = []
+    if references:
+        lines = ["SUBJECTS (they look the same in every clip)"] + [
+            f"  {ref['kind']}: {ref['name']} - {_clean(ref['prompt'], 400)}" for ref in references]
+    lines.append("CLIPS")
     for i in positions:
         seg = segments[i]
         lines.append(
@@ -755,6 +764,8 @@ def _validate_stage_c(obj, positions, strict):
             continue
         if strict and not h3_prompt.names_camera_move(text):
             raise ValueError(f"clip {idx} names no camera movement from MiniMax's list")
+        if strict and re.search(r"<Subject|\(S\d", text):
+            raise ValueError(f"clip {idx} uses a tag from another H3 mode")
         if strict and re.search(r"\b(cuts to|\[Shot 2\])", text, re.I):
             raise ValueError(f"clip {idx} contains a cut")
         out[idx] = (text, _clean(raw.get("soundscape"), 400))
@@ -764,14 +775,15 @@ def _validate_stage_c(obj, positions, strict):
     return out
 
 
-def write_h3_motions(writer, segments, cards, ideas, music=None, direction=""):
+def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
+                     references=None):
     """One MiniMax H3 prompt per segment, from a writer that is already loaded."""
     segments = [dict(seg, _idea=ideas[i] if i < len(ideas) else "")
                 for i, seg in enumerate(segments)]
     prompts = []
     for start in range(0, len(segments), H3_BATCH_SIZE):
         positions = list(range(start, min(start + H3_BATCH_SIZE, len(segments))))
-        user = _h3_brief(positions, segments, cards)
+        user = _h3_brief(positions, segments, cards, references)
         if direction:
             user += "\n\n" + direction
         got = None
@@ -806,12 +818,12 @@ def _open_writer(model_name, seed, temperature, max_new_tokens=1600, server=None
 
 
 def rewrite_motions_for_h3(storyboard_data, cards, ideas, model_name, seed=0,
-                           temperature=0.85, server=None, direction=""):
+                           temperature=0.85, server=None, direction="", references=None):
     """Stage C on its own, for cards that were written earlier."""
     data = json.loads(storyboard_data)
     with _open_writer(model_name, seed, temperature, server=server) as writer:
         return write_h3_motions(writer, data.get("segments") or [], cards, ideas,
-                                data.get("music"), direction)
+                                data.get("music"), direction, references)
 
 
 # --------------------------------------------------------------------------
@@ -923,7 +935,7 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                 plan["h3_motions"] = write_h3_motions(
                     writer, segments, [shots[i]["card"] for i in range(card_count)],
                     [shots[i]["motion"] for i in range(len(segments))],
-                    data.get("music"), direction)
+                    data.get("music"), direction, plan["references"])
             except (RuntimeError, KeyError) as exc:
                 plan["h3_motions"] = None
                 _safe_print(f"[LLMWriter] The MiniMax H3 prompts were not written: {exc}")
