@@ -364,6 +364,57 @@ def _approach_note(approach):
     return ""
 
 
+# What each subject_mode asks of the model. Auto asks nothing: it decides.
+_SUBJECT_MODE_NOTES = {
+    "Singer": "The recurring subject is the singer, seen performing.",
+    "Single Person": "The video follows ONE person. Nobody else is a main figure.",
+    "Band": "The recurring subject is the whole band: several musicians, the same ones in "
+            "every card.",
+    "Crowd": "The recurring subject is a crowd, not one person.",
+    "No People": "NO PEOPLE anywhere: no faces, bodies or silhouettes. 'subject' is the "
+                 "recurring place, object or motif instead, and there is no \"character\" "
+                 "reference - use only \"scene\" and \"prop\".",
+}
+
+
+def _wants_no_people(subject_mode):
+    return str(subject_mode).startswith("No People")
+
+
+def build_direction(subject="", setting="", style="", visual_style="", motion_style="",
+                    subject_mode="", vary_shots=True, instructions=""):
+    """
+    Everything the user decided on the node, as one block for the model.
+
+    Empty when nothing was typed or changed, so the model is left to read the
+    song freely. The text is also part of the saved result's name.
+    """
+    def line(label, text):
+        text = str(text or "").strip()
+        return f"- {label}: {text}" if text else ""
+
+    mode = next((note for start, note in _SUBJECT_MODE_NOTES.items()
+                 if str(subject_mode).startswith(start)), "")
+    rows = [
+        line("Subject (keep every detail given here, add only what is missing)", subject),
+        line("Setting (every shot lives in this world)", setting),
+        line("Who appears", mode),
+        line("Style of the whole video", style),
+        line("Extra look for the still images", visual_style),
+        line("Movement and camera in the motion prompts", motion_style),
+        "" if vary_shots else ("- Framing: use the SAME shot size and camera angle in every card. "
+                               "This replaces any rule about varying them."),
+        line("Instructions", instructions),
+    ]
+    rows = [row for row in rows if row]
+    if not rows:
+        return ""
+    return ("DIRECTOR'S DECISIONS\n"
+            "The director has already decided the following. It overrides your own ideas and any "
+            "rule above that it conflicts with. Only the JSON format stays as described.\n"
+            + "\n".join(rows))
+
+
 def _song_brief(data, max_segments=60):
     """The song as the model sees it: timeline, words, and what it sounds like."""
     segments = data.get("segments") or []
@@ -412,7 +463,7 @@ def _song_brief(data, max_segments=60):
     return "\n".join(lines)
 
 
-def _validate_stage_a(obj):
+def _validate_stage_a(obj, no_people=False):
     if not isinstance(obj, dict):
         raise ValueError("stage A did not return an object")
 
@@ -427,7 +478,7 @@ def _validate_stage_a(obj):
         if not isinstance(raw, dict):
             continue
         kind = str(raw.get("kind", "")).strip().lower()
-        if kind not in REF_KINDS:
+        if kind not in REF_KINDS or (no_people and kind == "character"):
             continue
         ref_id = re.sub(r"[^a-z0-9_]+", "_", str(raw.get("id", "")).strip().lower()).strip("_")
         if not ref_id or ref_id in seen:
@@ -445,7 +496,11 @@ def _validate_stage_a(obj):
 
     # The card deck always leans on a character reference; without one the
     # per-card assignment has nothing to fall back to.
-    if not any(r["kind"] == "character" for r in references):
+    if no_people:
+        if not references:
+            references.append({"id": "setting", "kind": "scene",
+                               "name": "main setting", "prompt": setting})
+    elif not any(r["kind"] == "character" for r in references):
         references.insert(0, {"id": "character", "kind": "character",
                               "name": "main character", "prompt": subject})
 
@@ -568,7 +623,8 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
 # --------------------------------------------------------------------------
 
 def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
-                     max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None):
+                     max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None,
+                     direction="", no_people=False):
     """
     Plan a whole music video with a local instruct model.
 
@@ -577,6 +633,8 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
     know or care which writer produced them.
 
     With `server` set, the model runs there instead of in this process.
+    `direction` (see build_direction) goes last in every message, where a model
+    weighs it most.
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -598,12 +656,15 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         note = _approach_note(approach)
         if note:
             brief = note + "\n\n" + brief
+        if direction:
+            brief += "\n\n" + direction
+            _safe_print(f"[LLMWriter] Following {direction}")
         plan = None
         for attempt in range(2):
             reply = writer.chat(_STAGE_A_SYSTEM, brief, max_new_tokens=1200,
                                 seed_offset=attempt)
             try:
-                plan = _validate_stage_a(extract_json(reply))
+                plan = _validate_stage_a(extract_json(reply), no_people)
                 break
             except Exception as exc:
                 _safe_print(f"[LLMWriter] Stage A attempt {attempt + 1} unusable ({exc}).")
@@ -640,6 +701,8 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
             batch = work[start:start + batch_size]
             indices = [int(s.get("segment_index", start + n)) for n, s in enumerate(batch)]
             user = plan_text + "\n\n" + _batch_brief(batch)
+            if direction:
+                user += "\n\n" + direction
 
             got = None
             for attempt in range(2):

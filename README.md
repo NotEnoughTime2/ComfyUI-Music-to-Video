@@ -264,6 +264,16 @@ replies with something unusable, the node says so in the log and falls back to t
 rule tables** &mdash; the fallback is whole-deck on purpose, because mixing model prose
 and table prose in one storyboard reads worse than either on its own.
 
+**Telling the model what to do.** Type free instructions into `llm_instructions`, the last
+box on the node: *one clear viewpoint per shot*, *no rain*, *she never smiles*. Whatever you
+type into `subject`, `setting`, `visual_style`, `motion_style` or `global_prompt_override`
+also reaches the model, as do `subject_mode`, `vary_shots` and a style preset or description
+chosen at STOP 1 (with the *Auto* preset the model picks the look from the sound). They
+override the model's own ideas. Changing any of them writes a new set of prompts; leaving
+them all empty keeps the set you have. If the current run already has clips, give
+`project_name` a new name first: clips on disk are skipped, so the old ones would otherwise
+be mixed with the new prompts.
+
 #### Model server
 
 Set `prompt_writer` to **model server** to have the prompts written by a model running

@@ -291,7 +291,8 @@
         0,
         "fixed",
         0.85,
-        "http://127.0.0.1:8888"
+        "http://127.0.0.1:8888",
+        ""
       ],
       "title": "2. BUILD ALL PROMPTS from the song  (fields below are OPTIONAL overrides)"
     },

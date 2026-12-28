@@ -2681,6 +2681,15 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                "http://127.0.0.1:8888, Ollama is http://127.0.0.1:11434. An API "
                                "key does not go here - see 'Model server' in the README.",
                 }),
+                "llm_instructions": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "placeholder": "Tell the model what to do, e.g. 'one clear viewpoint per "
+                                   "shot' or 'no rain'. Empty = it decides.",
+                    "tooltip": "Free instructions for the model that writes the prompts. They "
+                               "override its own ideas. Changing them writes a new set of "
+                               "prompts. The rule tables ignore this box.",
+                }),
             }
         }
 
@@ -2697,13 +2706,30 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          subject_mode=SUBJECT_MODES[0], force_rerun=False,
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
                          llm_seed=0, llm_temperature=0.85,
-                         llm_server=DEFAULT_LLM_SERVER):
+                         llm_server=DEFAULT_LLM_SERVER, llm_instructions=""):
         data = json.loads(storyboard_data)
 
         use_server = str(prompt_writer).startswith("model server")
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
+        direction = ""
+        concert = str(prompt_approach).startswith("Concert")
         if use_llm:
+            from .llm_writer import build_direction, _wants_no_people
+            # 'Auto' at STOP 1 means the sound decides the look, and the model is
+            # given the sound. Only a look somebody chose is passed on as an order.
+            chosen_style = (data.get("style_description")
+                            if str(data.get("style_preset", "Auto")).startswith("Auto")
+                            else data.get("global_prompt"))
+            # A concert is a singer on a stage, whatever subject_mode says.
+            llm_subject_mode = SUBJECT_MODES[0] if concert else subject_mode
+            direction = build_direction(
+                subject=subject, setting=setting,
+                style=(global_prompt_override or "").strip() or chosen_style,
+                visual_style=visual_style, motion_style=motion_style,
+                subject_mode=llm_subject_mode, vary_shots=vary_shots,
+                instructions=llm_instructions)
+
             # Approving the timeline does not change it, so 'approved' stays out of
             # the key: the prompts read while paused are the ones that get rendered.
             timeline = {k: v for k, v in data.items() if k not in ("audio_path", "approved")}
@@ -2716,7 +2742,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     approach=prompt_approach, global_prompt=global_prompt_override,
                     vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
                     seed=llm_seed, temperature=llm_temperature,
-                    **({"writer": "server"} if use_server else {}))
+                    **({"writer": "server"} if use_server else {}),
+                    **({"direction": direction} if direction else {}))
 
             cache_key = prompts_key()
             kept = None if force_rerun else resume_cache.load_json(cache_key)
@@ -2753,10 +2780,13 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 card_prompts, animation_prompts, plan, reading = write_storyboard(
                     storyboard_data, llm_model, seed=llm_seed,
                     temperature=llm_temperature, approach=prompt_approach,
-                    server=llm_server if use_server else None)
+                    server=llm_server if use_server else None,
+                    direction=direction, no_people=_wants_no_people(llm_subject_mode))
                 references, ref_assignment = plan["references"], plan["assignment"]
+                subject_source, setting_source = (
+                    f"typed by you, written out by {llm_model}" if (typed or "").strip()
+                    else f"written by {llm_model}" for typed in (subject, setting))
                 subject, setting = reading["subject"], reading["setting"]
-                subject_source = setting_source = f"written by {llm_model}"
                 writer_used = f"local LLM ({llm_model})"
             except Exception as exc:
                 # Someone who picked a server wants that model. Carrying on with
@@ -2773,7 +2803,6 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 _safe_print("[StoryboardPromptGenerator] " + "!" * 60)
                 card_prompts = animation_prompts = references = ref_assignment = None
 
-        concert = str(prompt_approach).startswith("Concert")
         if card_prompts is None:
             # A concert IS a singer on a stage - the approach decides both.
             if concert:
@@ -2885,7 +2914,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         sheet = ((story_text + "\n\n" if story_text else "")
                  + _reference_sheet(references, ref_assignment, card_count) + "\n\n"
                  + _card_sheet(segments, card_count, card_prompts,
-                            [f"global style applied to every card: "
+                            [(direction or "nothing typed on this node - the model decided")
+                             if writer_used.startswith("local LLM") else
+                             f"global style applied to every card: "
                              f"{global_prompt or '(none)'}",
                              f"subject mode: {subject_mode}",
                              f"model preset: {image_generator_model}",
