@@ -40,6 +40,8 @@ adapted to run on AMD GPUs with ROCm.
   and `part3_cards_to_video_minimax_turbo.json` is new.
 - **[H3 loads once](#7-video--resumable-memory-safe-batches):** with `--cache-none`, MiniMax H3
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
+- **[Cuts stay on the song](#8-final-cut):** every clip fills exactly its part of the song.
+  Before, H3 clips came out 1-3 frames short and a 172 s song ended 3.8 s early.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
@@ -138,7 +140,7 @@ generating one from a caption), and which **video** backend renders the segments
 | Text encoder | Gemma 3 12B (`type: ltxv`) | Qwen3-VL 32B (`type: minimax`) |
 | VAEs | `ltx-2.5-video-vae`, `ltx-2.5-audio-vae` | `minimax_h3_video_vae`, `minimax_h3_audio_vae` |
 | Guidance | Dual-CFG, positive + negative | Guidance-free &mdash; **no negative prompt** |
-| Clip length | frames&nbsp;&minus;&nbsp;1 divisible by 8 (&plusmn;0.17s at 24 fps) | 5&nbsp;+&nbsp;17k frames (&plusmn;0.35s at 24 fps), trimmed on stitch |
+| Clip length | frames&nbsp;&minus;&nbsp;1 divisible by 8 (&plusmn;0.17s at 24 fps) | 5&nbsp;+&nbsp;17k frames, rounded up and trimmed to the segment before saving |
 
 Both render up to `segments_per_queue` segments per execution, save each clip into the run as
 it finishes, and skip completed clips on the next queue. LTX defaults to 4, which keeps peak
@@ -454,6 +456,11 @@ it should land on; raise toward 1.0 only if you want a dissolve between cards.
 `VideoSegmentStitcher` joins **only this run's clips**, gives each segment its own slice
 of the song, and muxes the full original soundtrack. Any segment not yet rendered is named
 in the report rather than silently skipped.
+
+Each clip has to fill exactly the frames its segment owns. New H3 clips do. LTX clips, and
+clips rendered before this fix, can be a few frames off, so the stitcher slows or cuts them to
+fit and says so in the report. To repair a finished run, queue it again: no clip is rendered,
+only the final cut is redone.
 
 ---
 

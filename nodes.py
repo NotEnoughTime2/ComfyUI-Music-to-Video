@@ -238,6 +238,35 @@ def _probe_duration(path):
     return float(res.stdout.strip())
 
 
+def _probe_video_frames(path):
+    """(frame count, frame rate) of a clip, or None when ffprobe cannot tell."""
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+             "-show_entries", "stream=nb_read_packets,r_frame_rate", "-of", "json", path],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        stream = json.loads(res.stdout)["streams"][0]
+        num, den = stream["r_frame_rate"].split("/")
+        count, rate = int(stream["nb_read_packets"]), float(num) / float(den)
+    except Exception:
+        return None
+    return (count, rate) if count > 0 and rate > 0 else None
+
+
+def _segment_frames(seg, fps):
+    """
+    The song frames a segment owns, as (first, count).
+
+    Both ends are rounded from the start of the SONG, so one segment ends exactly
+    where the next begins and rounding never adds up from clip to clip.
+    """
+    start = float(seg.get("start_time", 0.0))
+    end = float(seg.get("end_time", start + float(seg.get("duration", 0.0))))
+    first = int(round(start * fps))
+    return first, max(1, int(round(end * fps)) - first)
+
+
 def _duration_from_waveform(audio):
     waveform = audio["waveform"]
     sample_rate = int(audio["sample_rate"])
@@ -6436,16 +6465,16 @@ def _minimax_frames(duration, fps):
     Feeding anything else produces a shape error deep in the sampler, so the
     rounding has to happen here rather than being left to the user.
 
-    The reference graph always rounds UP to the next valid length. At 24fps that
-    quantum is 0.7s, so rounding up alone adds up to +0.67s of video to every
-    segment - which on a thirty-segment song is a video that runs a quarter of a
-    minute longer than the song it is cut to. We round to the NEAREST valid
-    length instead, which centres the error and roughly halves it. The stitcher
-    trims each clip to its true segment length on top of this.
+    Always the next length UP, never the nearest. A clip shorter than its segment
+    leaves a hole that the next clip slides into, so the picture runs further ahead
+    of the song at every cut: at 24fps a 6s segment needs 144 frames and the nearest
+    length is 141. The renderer cuts the surplus off before the clip is saved.
+
+    The two extra frames are the repeated first frame of a chained clip, and the
+    frame a segment can gain when its ends are rounded to whole frames.
     """
-    n = max(5, int(round(float(duration) * int(fps))))
-    steps = max(0, int(round((n - 5) / 17.0)))
-    return 5 + 17 * steps
+    n = int(round(float(duration) * int(fps))) + 2
+    return 5 + 17 * max(0, -(-(n - 5) // 17))
 
 
 class MiniMaxSegmentsRender(ForceRerunMixin):
@@ -6653,9 +6682,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # stays the last-frame target the clip moves toward.
             start_src = images[a:a + 1]
             start_desc = f"card {a}" + (f" (shared with segment {i})" if i > 0 else "")
+            repeated = 0      # 1 when this clip opens on a frame already shown
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
+                    repeated = 1
                     start_desc = (f"segment {i}'s actual final frame "
                                   f"(seamless chain, card {a} as reference)")
                 else:
@@ -6663,15 +6694,19 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     loaded = _load_handoff(run_dir, prev_seg_idx)
                     if loaded is not None:
                         start_src = loaded
+                        repeated = 1
                         start_desc = (f"segment {i}'s final frame from disk "
                                       f"(seamless chain, card {a} as reference)")
+
+            # Exactly the frames this segment owns in the song reach the clip.
+            keep = min(_segment_frames(seg, fps)[1], frames - repeated)
 
             banner_text = (
                 "=" * 62 + "\n"
                 f" NOW RENDERING   segment {i + 1} of {len(wanted)}\n"
                 + "=" * 62 + "\n"
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
-                f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames)\n"
+                f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames, {keep} kept)\n"
                 f" First    : {start_desc}\n"
                 f" Last     : card {b}   seed {seed + i}\n"
                 f" Lyric    : {_wrap(str(seg.get('lyrics', '-')), 50, 12)}\n"
@@ -6715,18 +6750,17 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # the model's own generated audio through the audio VAE.
             frames_out = graph.node("VAEDecode", id=f"dec{i}",
                                     samples=sampled.out(0), vae=video_vae)
+            kept = graph.node("ImageFromBatch", id=f"cut{i}", image=frames_out.out(0),
+                              batch_index=repeated, length=keep)
             audio_out = graph.node("VAEDecodeAudio", id=f"adec{i}",
                                    samples=sampled.out(0), vae=audio_vae)
             video = graph.node("CreateVideo", id=f"vid{i}",
-                               images=frames_out.out(0), audio=audio_out.out(0),
+                               images=kept.out(0), audio=audio_out.out(0),
                                fps=float(fps))
 
-            # The frame the NEXT segment starts from - the last one that
-            # survives the stitcher's trim, so continuity holds in the final cut.
-            handoff_idx = max(0, min(frames - 1, int(duration * fps + 1e-6) - 1))
-            handoff = graph.node("ImageFromBatch", id=f"hand{i}",
-                                 image=frames_out.out(0),
-                                 batch_index=handoff_idx, length=1)
+            # The frame the NEXT segment starts from: the last one in the clip.
+            handoff = graph.node("ImageFromBatch", id=f"hand{i}", image=kept.out(0),
+                                 batch_index=keep - 1, length=1)
             prev_handoff, prev_i = handoff, i
 
             saver_kwargs = dict(force_rerun=False, video=video.out(0), run_dir=run_dir,
@@ -6741,7 +6775,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
 
             plan_rows.append(
                 f" seg {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
-                f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames  "
+                f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames, {keep} kept  "
                 f"cards {a}->{b}  seed {seed + i}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
@@ -7093,12 +7127,52 @@ class VideoSegmentStitcher(ForceRerunMixin):
                         f"count to {expected} and queue once.")
             _safe_print("[VideoSegmentStitcher] " + "!" * 60)
 
+        # Every clip has to fill exactly the frames its segment owns, or each later
+        # cut lands further from the beat. New H3 clips already do. LTX clips and
+        # clips from older runs can be a few frames off, and those are fitted here.
+        spans = {}
+        for position, clip in enumerate(video_files):
+            index = seg_for_clip[position] if position < len(seg_for_clip) else position
+            probed = _probe_video_frames(clip) if index < len(segments) else None
+            if probed:
+                have, rate = probed
+                first, need = _segment_frames(segments[index], rate)
+                spans[position] = (first, need, have, rate)
+        refit = [p for p, (_first, need, have, _rate) in spans.items() if have != need]
+
         # ---- 1. every segment, with its own slice of the original song ----
-        kept = []
+        kept, kept_seconds = [], []
         for position, clip in enumerate(video_files):
             # Which segment this clip actually is, not merely where it sits in the list.
             index = seg_for_clip[position] if position < len(seg_for_clip) else position
             destination = os.path.join(segments_dir, f"segment_{index:03d}.mp4")
+            if position in spans:
+                first, need, have, rate = spans[position]
+                seconds = need / rate
+                cmd = ["ffmpeg", "-y", "-i", clip]
+                with_song = have_song and audio_per_segment
+                if with_song:
+                    cmd += ["-ss", f"{first / rate:.6f}", "-t", f"{seconds:.6f}",
+                            "-i", audio_path]
+                cmd += ["-map", "0:v:0"]
+                if refit:
+                    # One odd clip re-encodes them all: joining without
+                    # re-encoding needs every clip to come from the same encoder.
+                    # A short clip is slowed to fill its segment, a long one is cut.
+                    slow = f"setpts=PTS*{need}/{have}," if have < need else ""
+                    cmd += ["-vf", f"{slow}fps={rate:g},tpad=stop_mode=clone:stop_duration=1",
+                            "-frames:v", str(need), "-c:v", "libx264", "-crf", "14",
+                            "-pix_fmt", "yuv420p"]
+                else:
+                    cmd += ["-c:v", "copy"]
+                cmd += ["-map", "1:a:0", "-c:a", "aac"] if with_song else ["-an"]
+                ok, err = self._run_ffmpeg(cmd + [destination])
+                if ok:
+                    kept.append(destination)
+                    kept_seconds.append(seconds)
+                    continue
+                _safe_print(f"[VideoSegmentStitcher] segment {index} could not be fitted to "
+                            f"its {need} frames: {err[-200:]}")
             if have_song and audio_per_segment and index < len(segments):
                 seg = segments[index]
                 ok, err = self._run_ffmpeg([
@@ -7117,26 +7191,27 @@ class VideoSegmentStitcher(ForceRerunMixin):
             else:
                 shutil.copy2(clip, destination)
             kept.append(destination)
+            kept_seconds.append(None)
 
         # ---- 2. the whole video, with the full original song ----
-        # Concatenate the SEGMENTS WE JUST BUILT, not the raw clips. Step 1 muxes
-        # each clip against its own slice of the song with -shortest, which trims
-        # the video back to the segment's true length; a video model can only
-        # render whole frames, and some quantise hard (MiniMax H3 to 17 frames,
-        # ~0.7s at 24fps), so a raw clip always runs a little long. Concatenating
-        # the raw clips lets that overshoot accumulate - every segment pushes the
-        # picture further ahead of the song, and by the last chorus the video is
-        # visibly off the beat.
+        # Concatenate the SEGMENTS WE JUST BUILT, not the raw clips: those hold
+        # exactly the frames their part of the song needs. Their audio runs a few
+        # milliseconds past the picture, so the list gives each one's true length;
+        # without it every cut would start that much later.
         concat_list_path = os.path.join(segments_dir, "concat_list.txt")
         with open(concat_list_path, "w", encoding="utf-8") as f:
-            for vfile in kept:
+            for vfile, seconds in zip(kept, kept_seconds):
                 clean_path = vfile.replace("\\", "/")
                 f.write(f"file '{clean_path}'\n")
+                if seconds:
+                    f.write(f"duration {seconds:.6f}\n")
 
         cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list_path]
         if have_song:
             cmd += ["-i", audio_path, "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "copy", "-c:a", "aac", "-shortest"]
+                    "-c:v", "copy", "-c:a", "aac"]
+            # -shortest can drop the last frames of a copied stream.
+            cmd += (["-t", f"{sum(kept_seconds):.6f}"] if all(kept_seconds) else ["-shortest"])
         else:
             cmd += ["-map", "0:v:0", "-c:v", "copy"]
         cmd.append(final_output_path)
@@ -7153,6 +7228,9 @@ class VideoSegmentStitcher(ForceRerunMixin):
                 f" Segments     : {segments_dir}"
                 + ("  (each with its own slice of the song)" if have_song and audio_per_segment else ""),
                 f" Soundtrack   : {audio_path if have_song else 'MISSING - video has no audio'}"]
+        if refit:
+            rows.append(f" Fitted       : {len(refit)} clip(s) were a few frames off their part of "
+                        "the song and were slowed or cut to fit")
         if missing:
             shown = ", ".join(str(m) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
             rows.append(f" NOT RENDERED : segment(s) {shown}")
