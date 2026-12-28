@@ -42,6 +42,7 @@ adapted to run on AMD GPUs with ROCm.
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
+- **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
   prompt node, now reach the LLM.
 
@@ -305,6 +306,18 @@ override the model's own ideas. Changing any of them writes a new set of prompts
 them all empty keeps the set you have. If the current run already has clips, give
 `project_name` a new name first: clips on disk are skipped, so the old ones would otherwise
 be mixed with the new prompts.
+
+**Camera framing.** `vary_shots` has three choices. Changing it writes a new set of prompts.
+
+| `vary_shots` | What the cards do |
+| :--- | :--- |
+| **vary camera per card** *(default)* | Neighbouring cards never share a shot size. |
+| **same framing** | One shot size and angle for the whole video. |
+| **follow the song** | Quiet passages hold a similar framing for two or three cards, loud passages cut between very different framings, and extreme close-ups and very wide shots are kept for the biggest moments. |
+
+*Follow the song* works with every writer. A model is given the loudness of the whole song and
+decides for itself; the rule tables work it out from each segment's energy. Anything about
+framing in `llm_instructions` is added to it.
 
 #### Model server
 

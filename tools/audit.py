@@ -253,6 +253,27 @@ if "Concert" in res:
     check("Concert deck is stage-bound",
           all(("stage" in c.lower()) or ("perform" in c.lower()) for c in res["Concert"]))
 
+# framing: older workflows hold True / False, and those must mean what they did
+for old, new in ((True, n.FRAMING_VARY), (False, n.FRAMING_SAME)):
+    check("vary_shots=%s still works" % old,
+          gen.VALIDATE_INPUTS(vary_shots=old) is True
+          and gen.generate_prompts(sd, "", "", "", "", "Z-Image", vary_shots=old)["result"]
+          == gen.generate_prompts(sd, "", "", "", "", "Z-Image", vary_shots=new)["result"])
+check("unknown vary_shots is refused", gen.VALIDATE_INPUTS(vary_shots="sideways") is not True)
+
+# 'follow the song': quiet holds, loud cuts, one extreme close-up at the peak
+levels = [0.3, 0.4, 0.4, 0.45, 0.4, 0.9, 0.95, 1.0, 0.9, 0.4, 0.4, 0.4]
+shots6 = n._song_framing([{"local_energy": e} for e in levels], len(levels) + 1)
+check("follow the song: one shot per card", len(shots6) == len(levels) + 1)
+check("follow the song: quiet passages hold their framing", shots6[1] == shots6[2] == shots6[3], shots6)
+check("follow the song: loud passages change every card",
+      all(a != b for a, b in zip(shots6[5:9], shots6[6:9])), shots6)
+check("follow the song: the peak gets the extreme close-up",
+      [i for i, s in enumerate(shots6) if s == "extreme close-up"] == [7], shots6)
+lw = importlib.import_module(os.path.basename(PACK) + ".llm_writer")
+check("follow the song: the model is not also told to vary",
+      "never two identical" in lw._stage_b_system() and "never two" not in lw._stage_b_system(True))
+
 # music looks map to movements
 for look in n.MUSIC_LOOKS:
     check("art movements defined for look %s" % look,
