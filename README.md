@@ -27,6 +27,35 @@ And please subscribe on YouTube for tutorials, breakdowns and new tools:
 
 ---
 
+## What's changed in this fork
+
+This is a fork of [GeekatplayStudio/ComfyUI-Music-to-Video](https://github.com/GeekatplayStudio/ComfyUI-Music-to-Video),
+adapted to run on AMD GPUs with ROCm.
+
+- **[ROCm](#amd-rocm):** the CUDA packages moved to `requirements-cuda.txt`, and
+  `install.bat` skips them when torch is not an NVIDIA build.
+- **[Resume](#re-queueing-continues-where-you-left-off):** the song analysis, prompts,
+  references and cards are saved to disk and reused when you queue again.
+- **MiniMax H3 Turbo:** `music_video_ALL_IN_ONE_MINIMAX.json` uses the 8-step Turbo LoRA,
+  and `part3_cards_to_video_minimax_turbo.json` is new.
+- **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
+  or Ollama can write the prompts. Pick it with the **choose model** button.
+- **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
+  prompt node, now reach the LLM.
+
+**Unsloth API:** the node talks to Unsloth Studio on your own computer, at
+`http://127.0.0.1:8888` by default. If yours uses another port, change `llm_server` on the
+node. The [Unsloth API guide](https://unsloth.ai/docs/basics/api) covers creating a key, and
+[Model server](#model-server) covers where to save it.
+
+To install this fork, clone it instead of the original. ComfyUI Manager may install the original.
+
+```bash
+git clone https://github.com/NotEnoughTime2/ComfyUI-Music-to-Video.git
+```
+
+---
+
 ## What it does
 
 Give it a song. It transcribes the lyrics, maps them to a timeline **cut on the beat**,
@@ -138,6 +167,22 @@ Then install the dependencies:
 
 Restart ComfyUI. The nodes appear under **Geekatplay/VideoClipMaker**.
 
+### AMD (ROCm)
+
+- `install.bat` skips the CUDA packages when torch is not an NVIDIA build. If it picks the
+  wrong Python, pass yours: `install.bat D:\path\to\python.exe`.
+- Lyric transcription runs on the CPU, because `faster-whisper` has no ROCm support. Vocal
+  separation, the genre model, the prompt writer and all rendering use the GPU.
+
+### Re-queueing continues where you left off
+
+The song analysis, the LLM-written prompts, the reference sheets and every card are saved in
+`output/storyboard_projects/_resume_cache` and reused when nothing that decides them changed.
+This also works after a restart and with ComfyUI's `--cache-none`. Two things to know:
+
+- Keep the seed of the card node on **fixed**. On *increment* every queue asks for new cards.
+- **RERUN this step** on a node ignores its saved result. Deleting the folder resets everything.
+
 ### Requirements
 
 | | |
@@ -148,7 +193,7 @@ Restart ComfyUI. The nodes appear under **Geekatplay/VideoClipMaker**.
 | **Lyric transcription** | optional. Uses the first backend found: `faster-whisper`, `openai-whisper`, then **transformers** (already shipped with ComfyUI) &mdash; so it usually works with no extra install. With none, set `whisper_mode` to `none` and paste lyrics into `custom_lyrics`. |
 | **Image model** | any. The workflows ship wired for **Z-Image Turbo** (UNet + Qwen3-4B text encoder + 16-channel VAE) at 8 steps / cfg 1.0. |
 | **Video model** | **LTX 2.5** (distilled transformer, Gemma 3 text encoder, video + audio VAE) **or MiniMax H3** (`minimax_h3_fl2va_*`, Qwen3-VL text encoder, video + audio VAE). Pick the matching workflow; both render the song in resumable, memory-safe batches. |
-| **LLM prompt writer** | optional. Set `prompt_writer` to **local LLM** and the card and motion prompts are written by a small instruct model that has read the song, instead of by the keyword tables. Needs `transformers` + `accelerate` (both ship with ComfyUI) and an instruct checkpoint in `ComfyUI/models/LLM` or named as a HF repo id. Falls back to the tables if it cannot load, so it is never required. |
+| **LLM prompt writer** | optional. Set `prompt_writer` to **local LLM** and the card and motion prompts are written by a small instruct model that has read the song, instead of by the keyword tables. Needs `transformers` + `accelerate` (both ship with ComfyUI) and an instruct checkpoint in `ComfyUI/models/LLM` or named as a HF repo id. Falls back to the tables if it cannot load, so it is never required. For a bigger model, use the **model server** writer with Unsloth Studio or Ollama. |
 
 ---
 
@@ -221,9 +266,13 @@ to get a different one.
 | Writer | What you get |
 | :--- | :--- |
 | **local LLM** *(what the shipped workflows use)* | A small instruct model reads the whole song **once** &mdash; lyrics, timeline, and the measured audio analysis including tempo, key, energy, percussive ratio, arousal/valence and the genre's implied visual world &mdash; then decides a **visual style from how the song sounds** (a cinematography school, film stock or art movement), who it is about, where it happens and what recurs, and writes every card and motion prompt against that one reading. Imagery comes from *this* song rather than from a list, the style reaches every card so the deck reads as one film, and the framing is varied deliberately from card to card. |
+| **model server** | The same job, done by a model running in **Unsloth Studio**, **Ollama** or another OpenAI-style server. Use this for models too large to load at full precision, such as a quantised 35B. See [Model server](#model-server) below. |
 | **rule tables** | Instant, offline, nothing to download, and the automatic fallback if the model cannot load. Imagery is matched from built-in keyword lists, but the music still drives the genre world, the wardrobe, the light arc and the story beats. Reliable; less specific to an unusual song than the LLM. |
 
-The LLM writer needs an instruct checkpoint: put a folder under `ComfyUI/models/LLM`
+Press **choose model** at the bottom of the node to pick from the models your server
+has and the folders this node can load itself. Picking one also sets `prompt_writer`.
+
+The local LLM writer needs an instruct checkpoint: put a folder under `ComfyUI/models/LLM`
 or type a Hugging Face repo id into `llm_model`. A local folder always wins, so an
 offline install never reaches for the network.
 
@@ -243,6 +292,38 @@ Budget roughly a minute per eight segments. **If the model cannot be loaded, or
 replies with something unusable, the node says so in the log and falls back to the
 rule tables** &mdash; the fallback is whole-deck on purpose, because mixing model prose
 and table prose in one storyboard reads worse than either on its own.
+
+**Telling the model what to do.** Type free instructions into `llm_instructions`, the last
+box on the node: *one clear viewpoint per shot*, *no rain*, *she never smiles*. Whatever you
+type into `subject`, `setting`, `visual_style`, `motion_style` or `global_prompt_override`
+also reaches the model, as do `subject_mode`, `vary_shots` and a style preset or description
+chosen at STOP 1 (with the *Auto* preset the model picks the look from the sound). They
+override the model's own ideas. Changing any of them writes a new set of prompts; leaving
+them all empty keeps the set you have. If the current run already has clips, give
+`project_name` a new name first: clips on disk are skipped, so the old ones would otherwise
+be mixed with the new prompts.
+
+#### Model server
+
+Set `prompt_writer` to **model server** to have the prompts written by a model running
+in another program on this computer. `llm_server` is its address: Unsloth Studio
+`http://127.0.0.1:8888` (the default), Ollama `http://127.0.0.1:11434`.
+
+1. Start the server.
+2. Unsloth Studio needs an API key: create one with **full access** under
+   *Settings > API* ([Unsloth API guide](https://unsloth.ai/docs/basics/api)). An inference-only key cannot load or unload models. Save the key as
+   the only line of `music_to_video_llm_key.txt` in ComfyUI's `user` folder, or set the
+   `MUSIC_VIDEO_LLM_KEY` environment variable. **Never type it into a node** &mdash; it would
+   be saved in the workflow. The key is only ever sent to this computer.
+3. Press **choose model** on the node and pick one.
+
+The node asks for thinking to be off, loads the model if Unsloth has not, and unloads it
+when the prompts are written so the image and video models get the memory back &mdash; also
+when you had loaded it yourself. Any other chat model loaded in Unsloth is unloaded first, so
+two never sit in memory together; the log names each one. If one is busy, the queue stops
+instead of cutting it off. With servers other than Unsloth Studio and Ollama you
+have to unload it there. If the server fails, the queue **stops** with the reason
+instead of falling back to the rule tables.
 
 **`subject_mode`** selects how human figures or subjects appear in the video:
 
@@ -451,9 +532,12 @@ ComfyUI-Music-to-Video/
 ├── llm_writer.py               optional local-LLM prompt writer (see prompt_writer)
 ├── requirements.txt            Python dependencies
 ├── pyproject.toml              ComfyUI Registry / Manager metadata
+├── resume_cache.py            On-disk results, so a re-queue continues
+├── requirements-cuda.txt      NVIDIA-only packages
 ├── install.bat                 Windows installer (portable-ComfyUI aware)
 ├── install.sh                  Linux / macOS installer
-├── web/js/                      status, review, and segment-progress panels
+├── llm_server.py                prompt writing through Unsloth Studio, Ollama...
+├── web/js/                      model picker; status, review, and segment-progress panels
 ├── tools/
 │   ├── check_workflows.py      widget-slot guard - run after any INPUT_TYPES change
 │   └── audit.py                85 structural checks (render wiring, guides, seamless

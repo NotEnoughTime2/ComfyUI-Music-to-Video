@@ -290,7 +290,9 @@
         "Qwen/Qwen3-4B-Instruct-2507",
         0,
         "fixed",
-        0.85
+        0.85,
+        "http://127.0.0.1:8888",
+        ""
       ],
       "title": "2. BUILD ALL PROMPTS from the song  (fields below are OPTIONAL overrides)"
     },
@@ -906,7 +908,7 @@
         "euler",
         "simple",
         0,
-        "increment",
+        "fixed",
         "text, watermark, logo, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, oversaturated",
         128,
         0.5

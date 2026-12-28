@@ -38,6 +38,8 @@ from .nodes import (
     StoryboardProjectSave,
     StoryboardProjectLoad,
 )
+from .resume_cache import GAPLoadCachedImage, GAPStoreCachedImage
+from .llm_server import register_route
 
 NODE_CLASS_MAPPINGS = {
     "AudioLyricsSegmenter": AudioLyricsSegmenter,
@@ -63,6 +65,8 @@ NODE_CLASS_MAPPINGS = {
     "MusicVideoStatus": MusicVideoStatus,
     "StoryboardProjectSave": StoryboardProjectSave,
     "StoryboardProjectLoad": StoryboardProjectLoad,
+    "GAPLoadCachedImage": GAPLoadCachedImage,
+    "GAPStoreCachedImage": GAPStoreCachedImage,
 }
 
 # Numbered by the part of the pipeline they belong to, so the menu reads in the
@@ -90,6 +94,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxSegmentsRender": "3c. RENDER ALL SEGMENTS (MiniMax H3, one queue)",
     "KeyframePairBatcher": "util. Card pair monitor (manual per-segment mode)",
     "SegmentNowRendering": "util. Now-rendering banner (used by 3c)",
+    "GAPLoadCachedImage": "util. Load a cached render (used by 2 and 2c)",
+    "GAPStoreCachedImage": "util. Store a render in the cache (used by 2 and 2c)",
     "GAPLastFrame": "util. Last frame of a batch (used by 3c)",
     "SegmentVideoSaver": "3d. SAVE this segment's clip (into the run)",
     "VideoSegmentStitcher": "4. Join clips + original song = final cut",
@@ -101,5 +107,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 # Serves web/js/videoclipmaker.js, which renders the status/review text on the
 # canvas. Without it ComfyUI only shows ui.text for its own PreviewAny node.
 WEB_DIRECTORY = "./web"
+
+# The list behind the 'choose model' button on the prompt builder.
+register_route()
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

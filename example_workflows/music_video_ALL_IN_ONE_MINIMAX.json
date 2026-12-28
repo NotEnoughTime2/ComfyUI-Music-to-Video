@@ -1,8 +1,8 @@
 {
   "id": "88888888-8888-8888-8888-888888888888",
   "revision": 1,
-  "last_node_id": 34,
-  "last_link_id": 58,
+  "last_node_id": 35,
+  "last_link_id": 59,
   "nodes": [
     {
       "id": 1,
@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. The MiniMax H3 node renders `segments_per_queue` unfinished clips per execution (default 4), saves each clip immediately, and skips completed clips next time. Queue again until all clips are present, or use the remaining Queue batch count shown by the status panel. MiniMax uses 20 steps with `res_multistep`/`simple` and has no negative prompt.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
+        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. The MiniMax H3 node renders `segments_per_queue` unfinished clips per execution (default 4), saves each clip immediately, and skips completed clips next time. Queue again until all clips are present, or use the remaining Queue batch count shown by the status panel. MiniMax uses the 8-step Turbo LoRA with `res_multistep`/`simple` and has no negative prompt. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
       ],
       "title": "READ ME - two stops, then video batches",
       "color": "#432",
@@ -328,7 +328,9 @@
         "Qwen/Qwen3-4B-Instruct-2507",
         0,
         "fixed",
-        0.85
+        0.85,
+        "http://127.0.0.1:8888",
+        ""
       ],
       "title": "2. BUILD ALL PROMPTS from the song  (fields below are OPTIONAL overrides)"
     },
@@ -944,7 +946,7 @@
         "euler",
         "simple",
         0,
-        "increment",
+        "fixed",
         "text, watermark, logo, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, oversaturated",
         128,
         0.5
@@ -1169,7 +1171,7 @@
       "type": "CLIPLoader",
       "pos": [
         4400,
-        1290
+        1430
       ],
       "size": [
         420,
@@ -1205,7 +1207,7 @@
       "type": "VAELoader",
       "pos": [
         4400,
-        1470
+        1610
       ],
       "size": [
         420,
@@ -1239,7 +1241,7 @@
       "type": "VAELoader",
       "pos": [
         4400,
-        1610
+        1750
       ],
       "size": [
         420,
@@ -1273,7 +1275,7 @@
       "type": "MiniMaxSegmentsRender",
       "pos": [
         4400,
-        1760
+        1900
       ],
       "size": [
         560,
@@ -1286,7 +1288,7 @@
         {
           "name": "model",
           "type": "MODEL",
-          "link": 37
+          "link": 59
         },
         {
           "name": "clip",
@@ -1364,7 +1366,7 @@
         736,
         24,
         42,
-        20,
+        8,
         "res_multistep",
         "simple",
         999,
@@ -1674,6 +1676,47 @@
         false,
         24
       ]
+    },
+    {
+      "id": 35,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        4400,
+        1280
+      ],
+      "size": [
+        420,
+        110
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 37
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            59
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        1.0
+      ],
+      "title": "H3 Turbo LoRA (8 steps)"
     }
   ],
   "links": [
@@ -1969,7 +2012,7 @@
       37,
       23,
       0,
-      27,
+      35,
       0,
       "MODEL"
     ],
@@ -2140,6 +2183,14 @@
       34,
       2,
       "STRING"
+    ],
+    [
+      59,
+      35,
+      0,
+      27,
+      0,
+      "MODEL"
     ]
   ],
   "groups": [
@@ -2176,7 +2227,7 @@
         4380,
         1060,
         1240,
-        1480
+        1620
       ],
       "color": "#9e6b3f",
       "font_size": 30,

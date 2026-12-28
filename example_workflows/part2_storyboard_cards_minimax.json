@@ -595,7 +595,7 @@
         "euler",
         "simple",
         0,
-        "increment",
+        "fixed",
         "text, watermark, logo, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, oversaturated",
         128,
         0.5

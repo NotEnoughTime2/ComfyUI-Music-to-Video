@@ -34,12 +34,8 @@ librosa
 # lyrics badly. Pasting the real lyrics into custom_lyrics ALSO helps when
 # whisper is on: they are fed to the decoder as a vocabulary hint.
 faster-whisper
-# ctranslate2 (faster-whisper's engine) is built against CUDA 12; ComfyUI's
-# torch cu13 ships only CUDA 13 DLLs, so without these wheels the CUDA path
-# fails with 'cublas64_12.dll not found' or hangs silently inside cuDNN.
-# The node registers their bin folders on PATH at transcription time.
-nvidia-cublas-cu12
-nvidia-cudnn-cu12
+# NVIDIA cards also need requirements-cuda.txt; install.bat adds it for you.
+# On AMD (ROCm) skip it: faster-whisper has no ROCm support and runs on the CPU.
 
 # --- vocal separation before transcription (optional, recommended) ---
 # When demucs is installed, the vocal stem is isolated first and Whisper

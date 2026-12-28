@@ -57,6 +57,19 @@ except ImportError:
     ComfyVideoTypes = None
 
 
+from . import resume_cache
+from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
+
+
+def _is_rocm():
+    """
+    True on an AMD build of torch. ROCm answers to torch.cuda.*, so
+    torch.cuda.is_available() alone cannot tell an AMD card from an NVIDIA one.
+    That is fine for torch models, but not for libraries with their own CUDA code.
+    """
+    return bool(getattr(torch.version, "hip", None))
+
+
 # --------------------------------------------------------------------------
 # Geekatplay Studio - Vladimir Chopine
 GAP_AUTHOR = "Geekatplay Studio - Vladimir Chopine"
@@ -116,6 +129,7 @@ SUBJECT_MODES = [
 PROMPT_WRITERS = [
     "rule tables (offline, no download)",
     "local LLM (reads the song, needs a model)",
+    "model server (Unsloth Studio, Ollama...)",
 ]
 
 # Instruct checkpoints live here, alongside every other model class. Registered
@@ -846,7 +860,11 @@ def _register_cuda12_dlls():
 def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
     from faster_whisper import WhisperModel  # noqa: F401  (ImportError handled by caller)
 
-    _register_cuda12_dlls()
+    if _is_rocm():
+        # ctranslate2 has no ROCm backend: every CUDA attempt is certain to fail.
+        device = "cpu"
+    else:
+        _register_cuda12_dlls()
 
     attempts = ([("cuda", "float16"), ("cuda", "int8_float16"), ("cuda", "int8"), ("cpu", "int8")]
                 if device == "cuda" else [("cpu", "int8"), ("cpu", "float32")])
@@ -1067,7 +1085,7 @@ def _transcribe_song(audio_path, model_size, lyrics_hint=""):
         + "\n  ".join(problems)
         + "\n[AudioLyricsSegmenter] Falling back to the text in 'custom_lyrics'.\n"
           "[AudioLyricsSegmenter] For real transcription install a backend into ComfyUI's python, e.g.\n"
-          "[AudioLyricsSegmenter]   python_embeded\\python.exe -m pip install faster-whisper\n"
+          "[AudioLyricsSegmenter]   <ComfyUI's python.exe> -m pip install faster-whisper\n"
         + "[AudioLyricsSegmenter] " + "!" * 60
     )
     return [], None
@@ -2140,9 +2158,10 @@ def _memory_warning():
         f"\n LOW COMMIT MEMORY: only {free_commit:.1f} GB of RAM+page-file left."
         "\n Staging a big model needs about TWICE its size in pinned host memory,"
         "\n so this run is likely to die with 'HostBuffer.read_file_slice failed'"
-        "\n followed by a CUDA out-of-memory that kills the prompt worker thread."
+        "\n followed by a GPU out-of-memory that kills the prompt worker thread."
         "\n FIX: restart ComfyUI with --disable-dynamic-vram"
-        "\n      (run_nvidia_gpu_stable_memory.bat), and/or raise the page file."
+        + ("" if _is_rocm() else "\n      (run_nvidia_gpu_stable_memory.bat)")
+        + ", and/or raise the page file."
         "\n" + "!" * 78)
 
 
@@ -2260,6 +2279,20 @@ class AudioLyricsSegmenter(ForceRerunMixin):
 
         _safe_print(f"[AudioLyricsSegmenter] Song source -> {source}  |  duration {total_duration:.2f}s")
 
+        # Transcription does not hear a song the same way twice. Listening again
+        # on the next queue would change the timeline, and with it the run
+        # folder, every prompt and every card - so the first result is kept.
+        cache_key = resume_cache.make_key(
+            "song", song=resume_cache.file_hash(resolved_path),
+            target_duration=float(target_duration_sec), whisper=str(whisper_mode),
+            lyrics=str(custom_lyrics or ""))
+        kept = None if force_rerun else resume_cache.load_json(cache_key)
+        if kept:
+            kept["audio_path"] = resolved_path
+            _safe_print("[AudioLyricsSegmenter] This song was already analysed with these settings - "
+                        "using the saved result. Turn on 'RERUN this step' to listen again.")
+            return (json.dumps(kept, indent=2), len(kept["segments"]), resolved_path)
+
         music = _analyse_music(resolved_path)
         if music:
             _safe_print(f"[AudioLyricsSegmenter] Music: {music['tempo']:.0f} BPM, "
@@ -2349,6 +2382,12 @@ class AudioLyricsSegmenter(ForceRerunMixin):
             "transcript": transcript,
             "segments": segments
         }
+
+        # A missing library or a failed transcription is not worth keeping: the
+        # next queue should get another chance at it.
+        wants_lyrics = bool(whisper_mode) and not whisper_mode.strip().lower().startswith("none")
+        if music and (transcript or backend or not wants_lyrics):
+            resume_cache.save_json(cache_key, storyboard_data)
 
         # Purge transcription model VRAM memory
         if mm is not None:
@@ -2609,7 +2648,10 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                "Local LLM: reads the whole song once and writes every card "
                                "against that reading, so the deck follows THIS song. Needs "
                                "an instruct model and about a minute before Part 2 starts. "
-                               "Falls back to the rule tables if the model cannot be loaded.",
+                               "Falls back to the rule tables if the model cannot be loaded. "
+                               "Model server: the same, written by a bigger model running in "
+                               "Unsloth Studio, Ollama or another OpenAI-style server. It is "
+                               "unloaded afterwards. If the server fails, the queue stops.",
                 }),
             },
             "optional": {
@@ -2619,7 +2661,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "tooltip": "A folder name under ComfyUI/models/LLM wins over a repo id, so "
                                "an offline install never reaches for the network. Any instruct "
                                "('-Instruct' / '-it') checkpoint works; 4B is enough, and a "
-                               "Gemma 3 or Qwen-VL you already have for LTX will do.",
+                               "Gemma 3 or Qwen-VL you already have for LTX will do. "
+                               "'choose model' below lists what you have. With the model "
+                               "server writer this is the server's name for the model.",
                 }),
                 "llm_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
                                      "control_after_generate": True,
@@ -2630,6 +2674,22 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                               "tooltip": "How far the model roams. Below ~0.5 it "
                                                          "repeats itself across cards; above ~1.1 "
                                                          "it starts ignoring the lyrics."}),
+                # New widgets go last: saved workflows store values by position.
+                "llm_server": ("STRING", {
+                    "default": DEFAULT_LLM_SERVER,
+                    "tooltip": "Only used by the model server writer. Unsloth Studio is "
+                               "http://127.0.0.1:8888, Ollama is http://127.0.0.1:11434. An API "
+                               "key does not go here - see 'Model server' in the README.",
+                }),
+                "llm_instructions": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "placeholder": "Tell the model what to do, e.g. 'one clear viewpoint per "
+                                   "shot' or 'no rain'. Empty = it decides.",
+                    "tooltip": "Free instructions for the model that writes the prompts. They "
+                               "override its own ideas. Changing them writes a new set of "
+                               "prompts. The rule tables ignore this box.",
+                }),
             }
         }
 
@@ -2645,8 +2705,62 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          global_prompt_override="", vary_shots=True,
                          subject_mode=SUBJECT_MODES[0], force_rerun=False,
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
-                         llm_seed=0, llm_temperature=0.85):
+                         llm_seed=0, llm_temperature=0.85,
+                         llm_server=DEFAULT_LLM_SERVER, llm_instructions=""):
         data = json.loads(storyboard_data)
+
+        use_server = str(prompt_writer).startswith("model server")
+        use_llm = use_server or str(prompt_writer).startswith("local LLM")
+        cache_key = None
+        direction = ""
+        concert = str(prompt_approach).startswith("Concert")
+        if use_llm:
+            from .llm_writer import build_direction, _wants_no_people
+            # 'Auto' at STOP 1 means the sound decides the look, and the model is
+            # given the sound. Only a look somebody chose is passed on as an order.
+            chosen_style = (data.get("style_description")
+                            if str(data.get("style_preset", "Auto")).startswith("Auto")
+                            else data.get("global_prompt"))
+            # A concert is a singer on a stage, whatever subject_mode says.
+            llm_subject_mode = SUBJECT_MODES[0] if concert else subject_mode
+            direction = build_direction(
+                subject=subject, setting=setting,
+                style=(global_prompt_override or "").strip() or chosen_style,
+                visual_style=visual_style, motion_style=motion_style,
+                subject_mode=llm_subject_mode, vary_shots=vary_shots,
+                instructions=llm_instructions)
+
+            # Approving the timeline does not change it, so 'approved' stays out of
+            # the key: the prompts read while paused are the ones that get rendered.
+            timeline = {k: v for k, v in data.items() if k not in ("audio_path", "approved")}
+
+            def prompts_key(**approval):
+                return resume_cache.make_key(
+                    "prompts", timeline={**timeline, **approval},
+                    subject=subject, setting=setting, visual_style=visual_style,
+                    motion_style=motion_style, image_model=image_generator_model,
+                    approach=prompt_approach, global_prompt=global_prompt_override,
+                    vary_shots=vary_shots, subject_mode=subject_mode, llm=llm_model,
+                    seed=llm_seed, temperature=llm_temperature,
+                    **({"writer": "server"} if use_server else {}),
+                    **({"direction": direction} if direction else {}))
+
+            cache_key = prompts_key()
+            kept = None if force_rerun else resume_cache.load_json(cache_key)
+            if not kept and not force_rerun:
+                # Results saved before that was fixed. The approved one comes first:
+                # it is the one that cards may already have been rendered from.
+                for approved in (True, False):
+                    kept = resume_cache.load_json(prompts_key(approved=approved))
+                    if kept:
+                        resume_cache.save_json(cache_key, kept)
+                        break
+            if kept:
+                _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
+                            "timeline - using the saved result. Turn on 'RERUN this step' or "
+                            "change llm_seed for a new reading.")
+                return {"ui": {"text": (kept[3],)}, "result": tuple(kept)}
+
         segments = data.get("segments", [])
         card_count = data.get("card_count", len(segments) + 1)
         music = data.get("music") or {}
@@ -2660,17 +2774,25 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         # The local model reads the song and decides WHO, WHERE and every shot
         # in one go - subject, setting and references included, because they
         # only stay consistent if one reading produces all of them.
-        if str(prompt_writer).startswith("local LLM"):
+        if use_llm:
             try:
                 from .llm_writer import write_storyboard
                 card_prompts, animation_prompts, plan, reading = write_storyboard(
                     storyboard_data, llm_model, seed=llm_seed,
-                    temperature=llm_temperature, approach=prompt_approach)
+                    temperature=llm_temperature, approach=prompt_approach,
+                    server=llm_server if use_server else None,
+                    direction=direction, no_people=_wants_no_people(llm_subject_mode))
                 references, ref_assignment = plan["references"], plan["assignment"]
+                subject_source, setting_source = (
+                    f"typed by you, written out by {llm_model}" if (typed or "").strip()
+                    else f"written by {llm_model}" for typed in (subject, setting))
                 subject, setting = reading["subject"], reading["setting"]
-                subject_source = setting_source = f"written by {llm_model}"
                 writer_used = f"local LLM ({llm_model})"
             except Exception as exc:
+                # Someone who picked a server wants that model. Carrying on with
+                # the tables would spend a whole card render on the wrong prompts.
+                if use_server:
+                    raise
                 # A missing checkpoint, an out-of-memory card or a reply that
                 # will not parse must never take the queue down with it.
                 _safe_print("[StoryboardPromptGenerator] " + "!" * 60)
@@ -2681,7 +2803,6 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 _safe_print("[StoryboardPromptGenerator] " + "!" * 60)
                 card_prompts = animation_prompts = references = ref_assignment = None
 
-        concert = str(prompt_approach).startswith("Concert")
         if card_prompts is None:
             # A concert IS a singer on a stage - the approach decides both.
             if concert:
@@ -2793,7 +2914,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         sheet = ((story_text + "\n\n" if story_text else "")
                  + _reference_sheet(references, ref_assignment, card_count) + "\n\n"
                  + _card_sheet(segments, card_count, card_prompts,
-                            [f"global style applied to every card: "
+                            [(direction or "nothing typed on this node - the model decided")
+                             if writer_used.startswith("local LLM") else
+                             f"global style applied to every card: "
                              f"{global_prompt or '(none)'}",
                              f"subject mode: {subject_mode}",
                              f"model preset: {image_generator_model}",
@@ -2806,10 +2929,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                 if theme['imagery'] else ""),
                              "prose prompts (Z-Image / FLUX / Qwen)" if image_generator_model in PROSE_MODELS
                              else "tag prompts (SDXL style)"]))
-        return {"ui": {"text": (sheet,)},
-                "result": (json.dumps(card_prompts, indent=2),
-                           json.dumps(animation_prompts, indent=2),
-                           json.dumps(reference_plan, indent=2), sheet, card_count)}
+        result = (json.dumps(card_prompts, indent=2),
+                  json.dumps(animation_prompts, indent=2),
+                  json.dumps(reference_plan, indent=2), sheet, card_count)
+        if writer_used.startswith("local LLM"):     # never keep the fallback
+            resume_cache.save_json(cache_key, result)
+        return {"ui": {"text": (sheet,)}, "result": result}
 
 
 
@@ -4738,7 +4863,9 @@ class StoryboardReferencesRender:
                 # Only used to name the project.json in the report, so you can
                 # see which timeline these references belong to.
                 "storyboard_data": ("STRING", {"forceInput": True}),
-            }
+            },
+            # Lets the image cache see which model files feed this node.
+            "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", "IMAGE", "STRING", "STRING", "INT", "STRING")
@@ -4757,7 +4884,8 @@ class StoryboardReferencesRender:
 
     def render_refs(self, force_rerun, model, clip, vae, reference_plan, width, height,
                     steps, cfg, sampler_name, scheduler, seed, negative_prompt,
-                    views_per_reference=4, storyboard_data=""):
+                    views_per_reference=4, storyboard_data="", workflow_prompt=None,
+                    unique_id=None):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("StoryboardReferencesRender")
@@ -4774,23 +4902,38 @@ class StoryboardReferencesRender:
         sheet = None        # every view of every reference
         layout = []
         total = 0
+        reused = 0
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
 
         for i, ref in enumerate(refs):
             views = _reference_views(ref.get("kind", "character"), views_per_reference)
             for v, (view_key, view_text) in enumerate(views):
                 text = _reference_view_prompt(ref, view_key, view_text)
-                positive = graph.node("CLIPTextEncode", id=f"rpos{i}_{v}", text=text, clip=clip)
-                sampler = graph.node(
-                    "KSampler", id=f"rks{i}_{v}",
-                    # Same seed for every view of one reference: the sampler then
-                    # varies only by the angle in the prompt, which keeps the
-                    # design of the figure steadier across the sheet.
-                    model=model, seed=seed + i * 1000, steps=steps, cfg=cfg,
-                    sampler_name=sampler_name, scheduler=scheduler,
-                    positive=positive.out(0), negative=negative.out(0),
-                    latent_image=latent.out(0), denoise=1.0,
-                )
-                decoded = graph.node("VAEDecode", id=f"rvd{i}_{v}", samples=sampler.out(0), vae=vae)
+                key = resume_cache.make_key(
+                    "image", models=models, prompt=text, negative=negative_prompt,
+                    seed=seed + i * 1000, steps=steps, cfg=cfg, sampler=sampler_name,
+                    scheduler=scheduler, width=width, height=height, denoise=1.0,
+                    start=None) if models else None
+                if key and not force_rerun and resume_cache.has_image(key):
+                    decoded = graph.node("GAPLoadCachedImage", id=f"rload{i}_{v}", key=key)
+                    reused += 1
+                else:
+                    positive = graph.node("CLIPTextEncode", id=f"rpos{i}_{v}", text=text, clip=clip)
+                    sampler = graph.node(
+                        "KSampler", id=f"rks{i}_{v}",
+                        # Same seed for every view of one reference: the sampler then
+                        # varies only by the angle in the prompt, which keeps the
+                        # design of the figure steadier across the sheet.
+                        model=model, seed=seed + i * 1000, steps=steps, cfg=cfg,
+                        sampler_name=sampler_name, scheduler=scheduler,
+                        positive=positive.out(0), negative=negative.out(0),
+                        latent_image=latent.out(0), denoise=1.0,
+                    )
+                    decoded = graph.node("VAEDecode", id=f"rvd{i}_{v}", samples=sampler.out(0), vae=vae)
+                    if key:
+                        decoded = graph.node("GAPStoreCachedImage", id=f"rstore{i}_{v}",
+                                             image=decoded.out(0), key=key)
 
                 layout.append({"index": total, "ref_id": ref["id"], "kind": ref.get("kind", "character"),
                                "name": ref.get("name", ref["id"]), "view": view_key,
@@ -4802,6 +4945,9 @@ class StoryboardReferencesRender:
                 if v == 0:
                     primary = decoded if primary is None else graph.node(
                         "ImageBatch", id=f"rprim{i}", image1=primary.out(0), image2=decoded.out(0))
+
+        _safe_print(f"[StoryboardReferencesRender] {reused} of {total} reference image(s) were "
+                    f"already rendered and are reused; rendering {total - reused}.")
 
         try:
             src_data = json.loads(storyboard_data) if storyboard_data else {}
@@ -4967,7 +5113,9 @@ class StoryboardCardsRender:
                     "tooltip": "How hard each card holds onto its reference image. "
                                "0 = ignore it, 1 = hug it closely (less freedom for the shot).",
                 }),
-            }
+            },
+            # Lets the image cache see which model files feed this node.
+            "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", "INT", "STRING")
@@ -4988,7 +5136,7 @@ class StoryboardCardsRender:
     def render_all(self, force_rerun, model, clip, vae, prompt_list, storyboard_data,
                    width, height, steps, cfg, sampler_name, scheduler, seed,
                    negative_prompt, max_cards, reference_images=None, reference_plan=None,
-                   reference_strength=0.5):
+                   reference_strength=0.5, workflow_prompt=None, unique_id=None):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("StoryboardCardsRender")
@@ -5004,6 +5152,9 @@ class StoryboardCardsRender:
 
         _safe_print(f"[StoryboardCardsRender] Expanding into {count} card renders "
                     f"({width}x{height}, {steps} steps) - this runs them all in one queue.")
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
+        reused = 0
 
         # Which reference does each card build on?
         ref_order, assignment, ref_by_id = [], {}, {}
@@ -5031,10 +5182,16 @@ class StoryboardCardsRender:
         segments = data.get("segments", [])
         card_rows = []
 
+        ref_hashes = {}
+
+        def ref_hash(index):
+            if index not in ref_hashes:
+                ref_hashes[index] = resume_cache.image_hash(reference_images[index])
+            return ref_hashes[index]
+
         combined = None
         for i in range(count):
-            positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
-
+            slot = None
             start = latent
             card_denoise = 1.0
             ref_label = "none - rendered from an empty latent"
@@ -5045,22 +5202,39 @@ class StoryboardCardsRender:
                 ref = ref_by_id.get(rid) or {}
                 ref_label = (f"[{rid}] {ref.get('kind', '?')} - {ref.get('name', rid)} "
                              f"(reference image #{slot})")
+                card_denoise = denoise
+
+            key = resume_cache.make_key(
+                "image", models=models, prompt=prompts[i], negative=negative_prompt,
+                seed=seed + i, steps=steps, cfg=cfg, sampler=sampler_name,
+                scheduler=scheduler, width=width, height=height, denoise=card_denoise,
+                start=None if slot is None else ref_hash(slot)) if models else None
+            cached = bool(key) and not force_rerun and resume_cache.has_image(key)
+
+            if slot is not None and not cached:
                 picked = graph.node("ImageFromBatch", id=f"rp{i}",
                                     image=reference_images, batch_index=slot, length=1)
                 scaled = graph.node("ImageScale", id=f"rs{i}", image=picked.out(0),
                                     upscale_method="lanczos", width=width, height=height,
                                     crop="center")
                 start = graph.node("VAEEncode", id=f"re{i}", pixels=scaled.out(0), vae=vae)
-                card_denoise = denoise
 
-            sampler = graph.node(
-                "KSampler", id=f"ks{i}",
-                model=model, seed=seed + i, steps=steps, cfg=cfg,
-                sampler_name=sampler_name, scheduler=scheduler,
-                positive=positive.out(0), negative=negative.out(0),
-                latent_image=start.out(0), denoise=card_denoise,
-            )
-            decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
+            if cached:
+                decoded = graph.node("GAPLoadCachedImage", id=f"load{i}", key=key)
+                reused += 1
+            else:
+                positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
+                sampler = graph.node(
+                    "KSampler", id=f"ks{i}",
+                    model=model, seed=seed + i, steps=steps, cfg=cfg,
+                    sampler_name=sampler_name, scheduler=scheduler,
+                    positive=positive.out(0), negative=negative.out(0),
+                    latent_image=start.out(0), denoise=card_denoise,
+                )
+                decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
+                if key:
+                    decoded = graph.node("GAPStoreCachedImage", id=f"store{i}",
+                                         image=decoded.out(0), key=key)
             if combined is None:
                 combined = decoded
             else:
@@ -5082,6 +5256,9 @@ class StoryboardCardsRender:
                 f"   lyric     : {_wrap(str(seg.get('lyrics', '-')) if seg else '-', 62, 15)}\n"
                 f"   PROMPT SENT TO THE SAMPLER:\n"
                 + "\n".join("     " + ln for ln in _wrap(prompts[i], 68, 0).split("\n")))
+
+        _safe_print(f"[StoryboardCardsRender] {reused} of {count} card(s) were already rendered "
+                    f"and are reused; rendering {count - reused}.")
 
         report = "\n".join(
             _json_source_rows(data, raw=storyboard_data,
