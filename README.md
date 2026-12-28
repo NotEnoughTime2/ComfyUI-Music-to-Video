@@ -38,6 +38,8 @@ adapted to run on AMD GPUs with ROCm.
   references and cards are saved to disk and reused when you queue again.
 - **MiniMax H3 Turbo:** `music_video_ALL_IN_ONE_MINIMAX.json` uses the 8-step Turbo LoRA,
   and `part3_cards_to_video_minimax_turbo.json` is new.
+  `util_merge_h3_turbo_lora.json` saves H3 with the LoRA inside it, which frees about 38 GB
+  of GPU memory when ComfyUI runs with `--highvram`.
 - **[H3 loads once](#7-video--resumable-memory-safe-batches):** with `--cache-none`, MiniMax H3
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
