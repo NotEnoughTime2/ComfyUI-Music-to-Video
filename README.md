@@ -27,6 +27,35 @@ And please subscribe on YouTube for tutorials, breakdowns and new tools:
 
 ---
 
+## What's changed in this fork
+
+This is a fork of [GeekatplayStudio/ComfyUI-Music-to-Video](https://github.com/GeekatplayStudio/ComfyUI-Music-to-Video),
+adapted to run on AMD GPUs with ROCm.
+
+- **[ROCm](#amd-rocm):** the CUDA packages moved to `requirements-cuda.txt`, and
+  `install.bat` skips them when torch is not an NVIDIA build.
+- **[Resume](#re-queueing-continues-where-you-left-off):** the song analysis, prompts,
+  references and cards are saved to disk and reused when you queue again.
+- **MiniMax H3 Turbo:** `music_video_ALL_IN_ONE_MINIMAX.json` uses the 8-step Turbo LoRA,
+  and `part3_cards_to_video_minimax_turbo.json` is new.
+- **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
+  or Ollama can write the prompts. Pick it with the **choose model** button.
+- **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
+  prompt node, now reach the LLM.
+
+**Unsloth API:** the node talks to Unsloth Studio on your own computer, at
+`http://127.0.0.1:8888` by default. If yours uses another port, change `llm_server` on the
+node. The [Unsloth API guide](https://unsloth.ai/docs/basics/api) covers creating a key, and
+[Model server](#model-server) covers where to save it.
+
+To install this fork, clone it instead of the original. ComfyUI Manager may install the original.
+
+```bash
+git clone https://github.com/NotEnoughTime2/ComfyUI-Music-to-Video.git
+```
+
+---
+
 ## What it does
 
 Give it a song. It transcribes the lyrics, maps them to a timeline **cut on the beat**,
@@ -282,7 +311,7 @@ in another program on this computer. `llm_server` is its address: Unsloth Studio
 
 1. Start the server.
 2. Unsloth Studio needs an API key: create one with **full access** under
-   *Settings > API*. An inference-only key cannot load or unload models. Save the key as
+   *Settings > API* ([Unsloth API guide](https://unsloth.ai/docs/basics/api)). An inference-only key cannot load or unload models. Save the key as
    the only line of `music_to_video_llm_key.txt` in ComfyUI's `user` folder, or set the
    `MUSIC_VIDEO_LLM_KEY` environment variable. **Never type it into a node** &mdash; it would
    be saved in the workflow. The key is only ever sent to this computer.
