@@ -381,6 +381,16 @@ def _wants_no_people(subject_mode):
     return str(subject_mode).startswith("No People")
 
 
+# Framing choice "follow the song". It replaces the "never the same shot size
+# twice" rules below: those make the camera predictable in their own way.
+FOLLOW_SONG = "song"
+_FOLLOW_SONG_NOTE = (
+    "Choose every shot size and angle from the song, not from a rotation. In quiet or steady "
+    "passages hold a similar framing for two or three cards in a row. In choruses and other loud "
+    "passages cut between very different framings. Save extreme close-ups and very wide shots for "
+    "the biggest moments. Do not repeat any sequence of shot sizes.")
+
+
 def build_direction(subject="", setting="", style="", visual_style="", motion_style="",
                     subject_mode="", vary_shots=True, instructions=""):
     """
@@ -402,6 +412,7 @@ def build_direction(subject="", setting="", style="", visual_style="", motion_st
         line("Style of the whole video", style),
         line("Extra look for the still images", visual_style),
         line("Movement and camera in the motion prompts", motion_style),
+        line("Framing", _FOLLOW_SONG_NOTE) if vary_shots == FOLLOW_SONG else
         "" if vary_shots else ("- Framing: use the SAME shot size and camera angle in every card. "
                                "This replaces any rule about varying them."),
         line("Instructions", instructions),
@@ -548,7 +559,33 @@ Rules:
 """
 
 
-def _plan_summary(plan):
+_VARY_RULE = """Vary the framing from the segment before -
+            never two identical shot sizes in a row."""
+_FOLLOW_SONG_RULE = """Choose the framing from the
+            song, as the director's Framing decision says."""
+
+
+def _stage_b_system(follow_song=False):
+    return _STAGE_B_SYSTEM.replace(_VARY_RULE, _FOLLOW_SONG_RULE) if follow_song else _STAGE_B_SYSTEM
+
+
+def _song_shape(segments):
+    """The whole song's loudness in a few lines. Shots are written in batches, and
+    a batch alone does not show where the song's biggest moments are."""
+    return ("SONG SHAPE (segment: section, energy; 1.0 is the loudest)\n" + "\n".join(
+        f"  {seg.get('segment_index', n)}: {seg.get('section_label') or '-'}, "
+        f"{seg.get('local_energy', '-')}" for n, seg in enumerate(segments)))
+
+
+def _cards_before(shots, first_index, count=3):
+    """The cards just before a batch, so held framing carries across batches."""
+    rows = [f"  {i}: {shots[i]['card'][:260]}"
+            for i in range(first_index - count, first_index) if i in shots]
+    return ("CARDS JUST BEFORE THESE (already written, for framing only)\n" + "\n".join(rows)
+            if rows else "")
+
+
+def _plan_summary(plan, follow_song=False):
     ref_lines = "\n".join(
         f'  - id "{r["id"]}" ({r["kind"]}): {r["name"]} - {r["prompt"][:180]}'
         for r in plan["references"])
@@ -562,8 +599,10 @@ def _plan_summary(plan):
             f"  motifs  : {imagery}\n"
             f"REFERENCES\n{ref_lines}\n"
             f"Write the plan's style into EVERY card prompt so the whole deck "
-            f"renders as one film, and vary the shot size and angle from card "
-            f"to card so no two neighbouring cards are framed alike.")
+            f"renders as one film"
+            + (", and let the song decide the framing." if follow_song else
+               ", and vary the shot size and angle from card "
+               "to card so no two neighbouring cards are framed alike."))
 
 
 def _batch_brief(segments):
@@ -624,7 +663,7 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
 
 def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                      max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None,
-                     direction="", no_people=False):
+                     direction="", no_people=False, follow_song=False):
     """
     Plan a whole music video with a local instruct model.
 
@@ -634,7 +673,8 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
 
     With `server` set, the model runs there instead of in this process.
     `direction` (see build_direction) goes last in every message, where a model
-    weighs it most.
+    weighs it most. `follow_song` lets the song pick each card's framing instead
+    of the rule that neighbouring cards must differ.
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -677,7 +717,9 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                     + ", ".join(f"{r['id']}({r['kind']})" for r in plan["references"]))
 
         # --- stage B -------------------------------------------------------
-        plan_text = _plan_summary(plan)
+        plan_text = _plan_summary(plan, follow_song)
+        if follow_song:
+            plan_text += "\n\n" + _song_shape(segments)
         if note:
             plan_text = note + "\n\n" + plan_text
         valid_ref_ids = {r["id"] for r in plan["references"]}
@@ -701,12 +743,15 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
             batch = work[start:start + batch_size]
             indices = [int(s.get("segment_index", start + n)) for n, s in enumerate(batch)]
             user = plan_text + "\n\n" + _batch_brief(batch)
+            before = _cards_before(shots, indices[0]) if follow_song else ""
+            if before:
+                user += "\n\n" + before
             if direction:
                 user += "\n\n" + direction
 
             got = None
             for attempt in range(2):
-                reply = writer.chat(_STAGE_B_SYSTEM, user,
+                reply = writer.chat(_stage_b_system(follow_song), user,
                                     max_new_tokens=260 * len(batch) + 200,
                                     seed_offset=1000 + start + attempt)
                 try:

@@ -2620,6 +2620,23 @@ class StoryboardCardReview(ForceRerunMixin):
         return {"ui": {"text": (report,)}, "result": (images, report)}
 
 
+FRAMING_VARY = "vary camera per card"
+FRAMING_SAME = "same framing"
+FRAMING_SONG = "follow the song"
+FRAMING_CHOICES = [FRAMING_VARY, FRAMING_SAME, FRAMING_SONG]
+
+
+def _framing_mode(value):
+    """The node's framing choice as True (vary), False (same) or "song".
+
+    It used to be an on/off switch, so older workflows hold True or False. Those
+    two values also stay in the cache key, which keeps prompts already saved.
+    """
+    if value == FRAMING_SONG:
+        return "song"
+    return value not in (False, FRAMING_SAME)
+
+
 class StoryboardPromptGenerator(ForceRerunMixin):
     """
     Generates prompts for all N+1 keyframe images (Cards 0..N) and dynamic motion prompts for video generation.
@@ -2667,7 +2684,15 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "default": "",
                     "placeholder": "Empty = use the global style set in Part 1. Type here to override it.",
                 }),
-                "vary_shots": ("BOOLEAN", {"default": True, "label_on": "vary camera per card", "label_off": "same framing"}),
+                "vary_shots": (FRAMING_CHOICES, {
+                    "default": FRAMING_VARY,
+                    "tooltip": "Vary: neighbouring cards never share a shot size. Same: one shot "
+                               "size and angle for the whole video. Follow the song: similar "
+                               "framing is held for two or three cards in quiet passages, loud "
+                               "passages cut between very different framings, and extreme "
+                               "close-ups and very wide shots are kept for the biggest moments. "
+                               "Changing this writes a new set of prompts.",
+                }),
                 "prompt_writer": (PROMPT_WRITERS, {
                     "default": PROMPT_WRITERS[0],
                     "tooltip": "Rule tables: instant, offline, but the imagery comes from "
@@ -2727,14 +2752,24 @@ class StoryboardPromptGenerator(ForceRerunMixin):
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
+    @classmethod
+    def VALIDATE_INPUTS(cls, vary_shots=None):
+        # Naming the input here replaces ComfyUI's own list check, which would
+        # refuse the True / False that older workflows hold.
+        if vary_shots is None or isinstance(vary_shots, bool) or vary_shots in FRAMING_CHOICES:
+            return True
+        return f"vary_shots: {vary_shots!r} is not one of {FRAMING_CHOICES}"
+
     def generate_prompts(self, storyboard_data, subject, setting, visual_style, motion_style,
                          image_generator_model, prompt_approach=PROMPT_APPROACHES[0],
-                         global_prompt_override="", vary_shots=True,
+                         global_prompt_override="", vary_shots=FRAMING_VARY,
                          subject_mode=SUBJECT_MODES[0], force_rerun=False,
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
                          llm_seed=0, llm_temperature=0.85,
                          llm_server=DEFAULT_LLM_SERVER, llm_instructions=""):
         data = json.loads(storyboard_data)
+        vary_shots = _framing_mode(vary_shots)
+        follow_song = vary_shots == "song"
 
         use_server = str(prompt_writer).startswith("model server")
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
@@ -2808,7 +2843,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     storyboard_data, llm_model, seed=llm_seed,
                     temperature=llm_temperature, approach=prompt_approach,
                     server=llm_server if use_server else None,
-                    direction=direction, no_people=_wants_no_people(llm_subject_mode))
+                    direction=direction, no_people=_wants_no_people(llm_subject_mode),
+                    follow_song=follow_song)
                 references, ref_assignment = plan["references"], plan["assignment"]
                 subject_source, setting_source = (
                     f"typed by you, written out by {llm_model}" if (typed or "").strip()
@@ -2874,6 +2910,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 subject_mode=subject_mode, story=story
             )
 
+            song_shots = _song_framing(segments, card_count) if follow_song else None
             card_prompts = []
             for i in range(card_count):
                 is_finale = i >= len(segments)
@@ -2882,16 +2919,20 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     _build_card_prompt(i, card_count, seg, visual_style, quality, is_finale,
                                        vary_shots, subject, setting, image_generator_model,
                                        global_prompt, music=music, subject_mode=subject_mode,
-                                       approach=prompt_approach, theme=theme)
+                                       approach=prompt_approach, theme=theme,
+                                       shot=song_shots[i] if song_shots else None)
                 )
 
             video_style = _video_style(global_prompt)
             animation_prompts = []
             for seg in segments:
                 idx = seg["segment_index"]
+                shot = song_shots[idx] if song_shots else None
+                next_shot = (song_shots[min(idx + 1, card_count - 1)] if song_shots
+                             else _shot_recipe_smart(idx + 1, music=music)["shot"])
                 animation_prompts.append(
                     _build_motion_prompt(idx, seg, subject, setting, motion_style, video_style,
-                                         next_shot=_shot_recipe_smart(idx + 1, music=music)["shot"],
+                                         next_shot=next_shot, shot=shot,
                                          approach=prompt_approach, theme=theme,
                                          music=music, subject_mode=subject_mode)
                 )
@@ -3669,9 +3710,65 @@ def _shot_recipe_smart(index, music=None):
     }
 
 
+# "Follow the song" for the rule tables. Calm framings are held for a few cards;
+# loud ones alternate far and near. The far and near lists differ in length, so
+# the pairs do not settle into a short loop.
+CALM_SHOTS = ["wide shot", "medium shot", "medium wide shot", "medium close-up",
+              "over-the-shoulder shot"]
+LOUD_NEAR_SHOTS = ["close-up", "low angle hero shot", "medium close-up"]
+LOUD_FAR_SHOTS = ["wide shot", "tracking shot from the side", "high angle looking down",
+                  "silhouette backlit shot"]
+PEAK_SHOTS = ["extreme close-up", "aerial drone shot"]
+
+
+def _song_framing(segments, card_count):
+    """One shot size per card, decided by how loud its part of the song is."""
+    energy = [float(seg.get("local_energy") or 0.0) for seg in segments]
+    low, high = min(energy), max(energy)
+    if high - low >= 0.1:
+        loud = [e >= low + 0.6 * (high - low) for e in energy]
+    else:       # no dynamics to follow: the section is all there is
+        loud = [seg.get("section_type") == "chorus_climax" for seg in segments]
+
+    # The biggest moments: about one card in eight, never two close together.
+    # The first and closing cards have their own very wide framing.
+    peaks = []
+    for i in sorted((i for i in range(1, len(segments)) if loud[i]), key=lambda i: -energy[i]):
+        if len(peaks) >= max(1, len(segments) // 8):
+            break
+        if all(abs(i - p) >= 3 for p in peaks):
+            peaks.append(i)
+    peaks.sort()
+
+    shots, calm_run, held, loud_count = [], -1, 0, 0
+    for i in range(card_count):
+        if i == 0 or i >= len(segments):
+            shots.append("extreme wide establishing shot")
+        elif i in peaks:
+            shots.append(PEAK_SHOTS[peaks.index(i) % len(PEAK_SHOTS)])
+        elif loud[i]:
+            pool = LOUD_FAR_SHOTS if loud_count % 2 else LOUD_NEAR_SHOTS
+            shot = pool[(loud_count // 2) % len(pool)]
+            if loud_count % 2 == 0 and _shot_tightness(shots[-1]) >= 3:
+                # Entering from a near framing: start far, so the cut still lands.
+                loud_count += 1
+                shot = LOUD_FAR_SHOTS[(loud_count // 2) % len(LOUD_FAR_SHOTS)]
+            shots.append(shot)
+            loud_count += 1
+        else:
+            if held == 0:
+                calm_run += 1
+                held = 3 if calm_run % 2 == 0 else 2
+            shots.append(CALM_SHOTS[calm_run % len(CALM_SHOTS)])
+            held -= 1
+            continue
+        held = 0        # a loud card ends the hold
+    return shots
+
+
 def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
                          next_shot=None, approach=PROMPT_APPROACHES[0], theme=None,
-                         music=None, subject_mode=SUBJECT_MODES[0]):
+                         music=None, subject_mode=SUBJECT_MODES[0], shot=None):
     """One segment's video prompt: camera move, physical movement, light, pacing."""
     theme = theme or {"mood": "", "imagery": [], "keywords": []}
     abstract = approach.startswith("Abstract")
@@ -3679,7 +3776,7 @@ def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
     # stage, the performance action and the rig light for every segment.
     creative = approach.startswith("Creative") or approach.startswith("Concert")
     recipe = _shot_recipe_smart(idx, music=music)
-    shot_a = recipe["shot"]
+    shot_a = shot or recipe["shot"]
     shot_b = next_shot or _shot_recipe_smart(idx + 1, music=music)["shot"]
 
     lyric = seg.get("lyrics", "")
@@ -3697,7 +3794,9 @@ def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
         where = beat["location_desc"]
 
     cam_move = _music_driven_camera(music, idx)
-    parts = [f"{cam_move}, transition from {_an(shot_a)} to {_an(shot_b)}."]
+    framing = (f"holding {_an(shot_a)}" if shot_a == shot_b
+               else f"transition from {_an(shot_a)} to {_an(shot_b)}")
+    parts = [f"{cam_move}, {framing}."]
 
     motion_action = _music_driven_motion(music, idx, who, setting, subject_mode)
     if beat.get("action") and not is_no_people and not abstract:
@@ -4158,7 +4257,7 @@ def _abstract_card_prompt(index, seg, mood, music, visual_style, global_prompt,
 def _build_card_prompt(index, card_count, seg, visual_style, model_tokens, is_finale, vary,
                        subject="", setting="", model="Z-Image", global_prompt="",
                        music=None, subject_mode=SUBJECT_MODES[0],
-                       approach=PROMPT_APPROACHES[0], theme=None):
+                       approach=PROMPT_APPROACHES[0], theme=None, shot=None):
     """
     Build a picture of what this part of the song is about - driven by lyrics, music analysis, and subject mode.
     """
@@ -4172,6 +4271,8 @@ def _build_card_prompt(index, card_count, seg, visual_style, model_tokens, is_fi
     subject_desc = "scenery and environment" if is_no_people else ((subject or "").strip() or "a lead figure")
     setting = (setting or "").strip()
     recipe = _shot_recipe_smart(index, music=music) if vary else _shot_recipe_smart(0, music=music)
+    if shot:
+        recipe["shot"] = shot
 
     instrumental = (lyric == INSTRUMENTAL)
     imagery, mood = ([], "") if instrumental else _lyric_imagery(lyric)

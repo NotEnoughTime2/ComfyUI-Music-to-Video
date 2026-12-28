@@ -292,7 +292,7 @@
         "Z-Image",
         "Creative (artistic music video - mood, symbolism, ideas leak between verses)",
         "",
-        true,
+        "vary camera per card",
         "local LLM (reads the song, needs a model)",
         "Qwen/Qwen3-4B-Instruct-2507",
         0,
