@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. The MiniMax H3 node renders `segments_per_queue` unfinished clips per execution (default 4), saves each clip immediately, and skips completed clips next time. Queue again until all clips are present, or use the remaining Queue batch count shown by the status panel. MiniMax uses the 8-step Turbo LoRA with `res_multistep`/`simple` and has no negative prompt. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
+        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. With ComfyUI's `--cache-none`, the MiniMax H3 node renders every unfinished clip in one queue, so H3 loads once. Otherwise it renders 4 per queue, and you queue again until all clips are present. `segments_per_queue` sets your own number (0 = automatic). Each clip is saved immediately, so you can stop at any time; completed clips are skipped next time. MiniMax uses the 8-step Turbo LoRA with `res_multistep`/`simple` and has no negative prompt. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
       ],
       "title": "READ ME - two stops, then video batches",
       "color": "#432",
@@ -1370,11 +1370,11 @@
         "res_multistep",
         "simple",
         999,
-        4,
+        0,
         true,
         true
       ],
-      "title": "RENDER SEGMENTS (MiniMax H3, 4 per queue, resumable)",
+      "title": "RENDER SEGMENTS (MiniMax H3, resumable)",
       "color": "#432",
       "bgcolor": "#653"
     },

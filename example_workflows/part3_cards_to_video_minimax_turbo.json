@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# PART 3 - Render video with MiniMax H3 (8-step Turbo)\n\nPick the run whose cards you approved in Part 2.\n\n**RENDER SEGMENTS** builds a MiniMax H3 image-to-video graph for each unfinished segment. To keep memory bounded, one execution renders `segments_per_queue` clips (default 4). Every clip is saved immediately under the run, and completed clips are skipped next time.\n\nQueue repeatedly until the status panel reports that all clips are present, or set ComfyUI's Queue batch count to the number of remaining batches shown in the report. Lower `segments_per_queue` if memory is tight.\n\n**THE FEED** lists every segment, timecode, frame count, card pair, seed, prompt, and render status. MiniMax uses valid `5 + 17k` frame counts; the stitcher trims each clip to the exact song segment. The workflow uses the 8-step Turbo LoRA, `res_multistep`, and the `simple` scheduler. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5. MiniMax H3 is guidance-free, so there is no negative prompt or end-guide control.\n\nTo rerender selected segments, delete their `clips/clip_NNN.mp4` files and queue again. Turning `resume` off rerenders the full selected range in one execution and can require much more memory.\n\nOutputs stay inside the run: `clips/`, `segments/`, and `final_music_video.mp4`. The final file is complete once every segment clip is present."
+        "# PART 3 - Render video with MiniMax H3 (8-step Turbo)\n\nPick the run whose cards you approved in Part 2.\n\n**RENDER SEGMENTS** builds a MiniMax H3 image-to-video graph for each unfinished segment. With ComfyUI's `--cache-none` it renders them all in one queue, so H3 loads once; otherwise 4 per queue, to keep memory bounded. `segments_per_queue` sets your own number (0 = automatic). Every clip is saved immediately under the run, and completed clips are skipped next time.\n\nQueue repeatedly until the status panel reports that all clips are present, or set ComfyUI's Queue batch count to the number of remaining batches shown in the report. Lower `segments_per_queue` if memory is tight.\n\n**THE FEED** lists every segment, timecode, frame count, card pair, seed, prompt, and render status. MiniMax uses valid `5 + 17k` frame counts; the stitcher trims each clip to the exact song segment. The workflow uses the 8-step Turbo LoRA, `res_multistep`, and the `simple` scheduler. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5. MiniMax H3 is guidance-free, so there is no negative prompt or end-guide control.\n\nTo rerender selected segments, delete their `clips/clip_NNN.mp4` files and queue again. Turning `resume` off rerenders the full selected range in one execution and can require much more memory.\n\nOutputs stay inside the run: `clips/`, `segments/`, and `final_music_video.mp4`. The final file is complete once every segment clip is present."
       ],
       "title": "READ ME",
       "color": "#432",
@@ -603,11 +603,11 @@
         "res_multistep",
         "simple",
         999,
-        4,
+        0,
         true,
         true
       ],
-      "title": "RENDER SEGMENTS (MiniMax H3, 4 per queue, resumable)",
+      "title": "RENDER SEGMENTS (MiniMax H3, resumable)",
       "color": "#432",
       "bgcolor": "#653"
     },

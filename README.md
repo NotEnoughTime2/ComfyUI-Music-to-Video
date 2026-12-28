@@ -38,6 +38,8 @@ adapted to run on AMD GPUs with ROCm.
   references and cards are saved to disk and reused when you queue again.
 - **MiniMax H3 Turbo:** `music_video_ALL_IN_ONE_MINIMAX.json` uses the 8-step Turbo LoRA,
   and `part3_cards_to_video_minimax_turbo.json` is new.
+- **[H3 loads once](#7-video--resumable-memory-safe-batches):** with `--cache-none`, MiniMax H3
+  renders the whole song in one queue, and models a queue does not use are no longer loaded.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
@@ -137,9 +139,10 @@ generating one from a caption), and which **video** backend renders the segments
 | Guidance | Dual-CFG, positive + negative | Guidance-free &mdash; **no negative prompt** |
 | Clip length | frames&nbsp;&minus;&nbsp;1 divisible by 8 (&plusmn;0.17s at 24 fps) | 5&nbsp;+&nbsp;17k frames (&plusmn;0.35s at 24 fps), trimmed on stitch |
 
-Both render up to `segments_per_queue` segments per execution (default 4), save each clip
-into the run as it finishes, and skip completed clips on the next queue. This keeps peak
-memory bounded for long songs. Set ComfyUI's Queue batch count from the status panel to
+Both render up to `segments_per_queue` segments per execution, save each clip into the run as
+it finishes, and skip completed clips on the next queue. LTX defaults to 4, which keeps peak
+memory bounded for long songs. MiniMax H3 defaults to 0 (automatic): the whole song in one
+queue with ComfyUI's `--cache-none`, otherwise 4. Set ComfyUI's Queue batch count from the status panel to
 run the remaining batches without manually pressing Queue each time.
 
 ### Standalone
@@ -393,7 +396,13 @@ holds there until you flip `approve_cards`.
 `LTXSegmentsRender` expands into one complete LTX 2.5 first/last-frame chain **per
 segment**. It renders `segments_per_queue` unfinished segments per execution (default 4),
 saves each clip immediately, and skips saved clips next time. `MiniMaxSegmentsRender`
-uses the same batching and resume behavior with the MiniMax H3 graph.
+uses the same resume behavior with the MiniMax H3 graph.
+
+**Loading H3 once.** The video models are loaded again for every queue. ComfyUI's
+`--cache-none` releases each decoded clip once it is saved, so `MiniMaxSegmentsRender` then
+renders all unfinished segments in one queue. In the other cache modes decoded clips can stay
+in memory until the queue ends, so it renders 4. Set `segments_per_queue` to choose yourself.
+The image models and H3 are only loaded by a queue that renders something with them.
 
 **Seamless chaining &mdash; `seamless_chain` (on by default).** Cards alone are not enough
 to make segments join. A clip is only *pulled toward* its last card (guide strength 0.7,

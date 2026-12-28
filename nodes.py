@@ -56,6 +56,11 @@ try:
 except ImportError:
     ComfyVideoTypes = None
 
+try:
+    from comfy_api.latest import InputImpl as ComfyInputImpl
+except ImportError:
+    ComfyInputImpl = None
+
 
 from . import resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
@@ -1886,11 +1891,12 @@ class MusicVideoStatus:
                      "       Redo one card: set 'rerender_card' to its number, queue, set back to -1."]
         elif step == 3:
             missing = len(segments) - clips
-            queues = -(-missing // 4)   # the render node's default segments_per_queue
+            queues = -(-missing // 4)   # the render nodes' default batch
             rows += [" All cards are rendered. Flip 'approve_cards' on if you have not yet.",
                      f" NEXT: {missing} video segment(s) still to render.",
-                     f"       Each queue renders a batch (segments_per_queue, default 4), so",
-                     f"       set the Queue batch count to ~{queues} and queue once -",
+                     "       MiniMax H3 with --cache-none renders them all in one queue.",
+                     f"       Otherwise a queue renders 4 (segments_per_queue), so set the",
+                     f"       Queue batch count to ~{queues} and queue once -",
                      "       finished clips are skipped, extra queues just do nothing."]
         elif step == 4:
             rows += [" NEXT: every segment is rendered. Queue once more to stitch them",
@@ -2196,6 +2202,27 @@ def _stage_cleanup(tag):
     warning = _memory_warning()
     if warning:
         _safe_print(warning)
+
+
+def _outputs_freed_early():
+    """
+    True when ComfyUI runs with --cache-none. It then drops a node's output as
+    soon as the last node that needs it is done, so a queue holds one or two
+    decoded clips however many it renders. Every other cache mode may keep them.
+    """
+    try:
+        from comfy.cli_args import args
+        return bool(args.cache_none)
+    except (ImportError, AttributeError):
+        return False
+
+
+def _segments_this_queue(segments_per_queue):
+    """How many segments one queue may render. 0 means: as many as is safe."""
+    wanted = int(segments_per_queue)
+    if wanted > 0:
+        return wanted
+    return 999 if _outputs_freed_early() else 4
 
 
 class StageMemoryCleaner:
@@ -4824,6 +4851,11 @@ def _json_source_rows(data, raw="", title="STORYBOARD SOURCE - the JSON this nod
     return rows
 
 
+def _missing_models(**inputs):
+    """The lazy inputs that have not been loaded yet."""
+    return [name for name, value in inputs.items() if value is None]
+
+
 class StoryboardReferencesRender:
     """
     Renders every reference in the plan (the character, plus each location the
@@ -4835,9 +4867,10 @@ class StoryboardReferencesRender:
         return {
             "required": {
                 "force_rerun": FORCE_RERUN_INPUT,
-                "model": ("MODEL", ),
-                "clip": ("CLIP", ),
-                "vae": ("VAE", ),
+                # Lazy: a queue that reuses every image never loads these.
+                "model": ("MODEL", {"lazy": True}),
+                "clip": ("CLIP", {"lazy": True}),
+                "vae": ("VAE", {"lazy": True}),
                 "reference_plan": ("STRING", {"forceInput": True}),
                 "views_per_reference": ("INT", {
                     "default": 4, "min": 1, "max": 6,
@@ -4882,6 +4915,38 @@ class StoryboardReferencesRender:
     def IS_CHANGED(cls, **kwargs):
         return float("nan") if kwargs.get("force_rerun") else "cached"
 
+    @staticmethod
+    def _view_key(models, text, index, seed, steps, cfg, sampler_name, scheduler,
+                  width, height, negative_prompt):
+        """The name one reference image is saved under; None when it cannot be."""
+        if not models:
+            return None
+        return resume_cache.make_key(
+            "image", models=models, prompt=text, negative=negative_prompt,
+            seed=seed + index * 1000, steps=steps, cfg=cfg, sampler=sampler_name,
+            scheduler=scheduler, width=width, height=height, denoise=1.0,
+            start=None)
+
+    def check_lazy_status(self, force_rerun, reference_plan, width, height, steps, cfg,
+                          sampler_name, scheduler, seed, negative_prompt, model=None,
+                          clip=None, vae=None, views_per_reference=4, storyboard_data="",
+                          workflow_prompt=None, unique_id=None):
+        """Ask for the image models only when a reference still has to be rendered."""
+        needed = _missing_models(model=model, clip=clip, vae=vae)
+        if force_rerun or not needed:
+            return needed
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
+        for i, ref in enumerate(json.loads(reference_plan).get("references") or []):
+            for view_key, view_text in _reference_views(ref.get("kind", "character"),
+                                                        views_per_reference):
+                key = self._view_key(models, _reference_view_prompt(ref, view_key, view_text),
+                                     i, seed, steps, cfg, sampler_name, scheduler,
+                                     width, height, negative_prompt)
+                if not resume_cache.has_image(key):
+                    return needed
+        return []
+
     def render_refs(self, force_rerun, model, clip, vae, reference_plan, width, height,
                     steps, cfg, sampler_name, scheduler, seed, negative_prompt,
                     views_per_reference=4, storyboard_data="", workflow_prompt=None,
@@ -4910,11 +4975,8 @@ class StoryboardReferencesRender:
             views = _reference_views(ref.get("kind", "character"), views_per_reference)
             for v, (view_key, view_text) in enumerate(views):
                 text = _reference_view_prompt(ref, view_key, view_text)
-                key = resume_cache.make_key(
-                    "image", models=models, prompt=text, negative=negative_prompt,
-                    seed=seed + i * 1000, steps=steps, cfg=cfg, sampler=sampler_name,
-                    scheduler=scheduler, width=width, height=height, denoise=1.0,
-                    start=None) if models else None
+                key = self._view_key(models, text, i, seed, steps, cfg, sampler_name,
+                                     scheduler, width, height, negative_prompt)
                 if key and not force_rerun and resume_cache.has_image(key):
                     decoded = graph.node("GAPLoadCachedImage", id=f"rload{i}_{v}", key=key)
                     reused += 1
@@ -5084,9 +5146,10 @@ class StoryboardCardsRender:
         return {
             "required": {
                 "force_rerun": FORCE_RERUN_INPUT,
-                "model": ("MODEL", ),
-                "clip": ("CLIP", ),
-                "vae": ("VAE", ),
+                # Lazy: a queue that reuses every image never loads these.
+                "model": ("MODEL", {"lazy": True}),
+                "clip": ("CLIP", {"lazy": True}),
+                "vae": ("VAE", {"lazy": True}),
                 "prompt_list": ("STRING", {"forceInput": True}),
                 "storyboard_data": ("STRING", {"forceInput": True}),
                 "width": ("INT", {"default": 1280, "min": 256, "max": 4096, "step": 32}),
@@ -5133,6 +5196,63 @@ class StoryboardCardsRender:
             return float("nan")
         return "cached"
 
+    @staticmethod
+    def _card_denoise(reference_strength):
+        """How much freedom a card has away from its reference."""
+        return max(0.35, min(1.0, 1.0 - 0.65 * float(reference_strength)))
+
+    @staticmethod
+    def _reference_slot(i, ref_order, assignment, reference_images):
+        """Which reference card `i` builds on, as (id, index into the images)."""
+        rid = assignment.get(str(i), ref_order[0])
+        slot = ref_order.index(rid) if rid in ref_order else 0
+        return rid, min(slot, int(reference_images.shape[0]) - 1)
+
+    @staticmethod
+    def _card_key(models, prompt, i, seed, steps, cfg, sampler_name, scheduler, width,
+                  height, negative_prompt, denoise, start):
+        """The name one card is saved under; None when it cannot be."""
+        if not models:
+            return None
+        return resume_cache.make_key(
+            "image", models=models, prompt=prompt, negative=negative_prompt,
+            seed=seed + i, steps=steps, cfg=cfg, sampler=sampler_name,
+            scheduler=scheduler, width=width, height=height, denoise=denoise,
+            start=start)
+
+    def check_lazy_status(self, force_rerun, prompt_list, storyboard_data, width, height,
+                          steps, cfg, sampler_name, scheduler, seed, negative_prompt,
+                          max_cards, model=None, clip=None, vae=None, reference_images=None,
+                          reference_plan=None, reference_strength=0.5, workflow_prompt=None,
+                          unique_id=None):
+        """Ask for the image models only when a card still has to be rendered."""
+        needed = _missing_models(model=model, clip=clip, vae=vae)
+        if force_rerun or not needed:
+            return needed
+        models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                ("model", "clip", "vae"))
+        prompts = json.loads(prompt_list)
+        data = json.loads(storyboard_data)
+        required = data.get("card_count", len(data.get("segments", [])) + 1)
+
+        plan, ref_order, hashes = {}, [], {}
+        if reference_images is not None and reference_plan:
+            plan = json.loads(reference_plan)
+            ref_order = [r["id"] for r in (plan.get("references") or [])]
+        for i in range(min(len(prompts), required, max_cards)):
+            denoise, start = 1.0, None
+            if ref_order:
+                _, slot = self._reference_slot(i, ref_order, plan.get("assignment") or {},
+                                               reference_images)
+                if slot not in hashes:
+                    hashes[slot] = resume_cache.image_hash(reference_images[slot])
+                denoise, start = self._card_denoise(reference_strength), hashes[slot]
+            key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
+                                 scheduler, width, height, negative_prompt, denoise, start)
+            if not resume_cache.has_image(key):
+                return needed
+        return []
+
     def render_all(self, force_rerun, model, clip, vae, prompt_list, storyboard_data,
                    width, height, steps, cfg, sampler_name, scheduler, seed,
                    negative_prompt, max_cards, reference_images=None, reference_plan=None,
@@ -5168,8 +5288,7 @@ class StoryboardCardsRender:
                 _safe_print(f"[StoryboardCardsRender] WARNING: plan lists {len(ref_order)} "
                             f"references but only {available} image(s) were supplied; "
                             "the extras will fall back to the first reference.")
-            # denoise: how much freedom the card has away from its reference
-            denoise = max(0.35, min(1.0, 1.0 - 0.65 * float(reference_strength)))
+            denoise = self._card_denoise(reference_strength)
             _safe_print(f"[StoryboardCardsRender] Building on references "
                         f"(strength {reference_strength:.2f} -> denoise {denoise:.2f}).")
         else:
@@ -5196,19 +5315,15 @@ class StoryboardCardsRender:
             card_denoise = 1.0
             ref_label = "none - rendered from an empty latent"
             if ref_order:
-                rid = assignment.get(str(i), ref_order[0])
-                slot = ref_order.index(rid) if rid in ref_order else 0
-                slot = min(slot, int(reference_images.shape[0]) - 1)
+                rid, slot = self._reference_slot(i, ref_order, assignment, reference_images)
                 ref = ref_by_id.get(rid) or {}
                 ref_label = (f"[{rid}] {ref.get('kind', '?')} - {ref.get('name', rid)} "
                              f"(reference image #{slot})")
                 card_denoise = denoise
 
-            key = resume_cache.make_key(
-                "image", models=models, prompt=prompts[i], negative=negative_prompt,
-                seed=seed + i, steps=steps, cfg=cfg, sampler=sampler_name,
-                scheduler=scheduler, width=width, height=height, denoise=card_denoise,
-                start=None if slot is None else ref_hash(slot)) if models else None
+            key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
+                                 scheduler, width, height, negative_prompt, card_denoise,
+                                 None if slot is None else ref_hash(slot))
             cached = bool(key) and not force_rerun and resume_cache.has_image(key)
 
             if slot is not None and not cached:
@@ -6235,8 +6350,13 @@ def _minimax_frames(duration, fps):
 class MiniMaxSegmentsRender(ForceRerunMixin):
     """
     Renders the song's video segments with MiniMax H3, `segments_per_queue` at
-    a time, the same way LTXSegmentsRender does it with LTX 2.5 - and for the
-    same reason: a whole song expanded into one queue exhausts memory.
+    a time, the same way LTXSegmentsRender does it with LTX 2.5.
+
+    H3 and its text encoder are loaded once per queue, which takes minutes, so
+    fewer queues means less waiting. With --cache-none a whole song fits in one
+    queue, because every clip is released once it is saved; the other cache
+    modes may keep each decoded clip, and then a whole song exhausts memory.
+    `segments_per_queue` = 0 picks between the two.
 
     MiniMax H3 takes the first and last frame directly on one node and returns
     a joint audio-video latent, so each segment's chain is much shorter than the
@@ -6254,12 +6374,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         return {
             "required": {
                 "force_rerun": FORCE_RERUN_INPUT,
-                "model": ("MODEL", {"tooltip": "MiniMax H3 transformer, e.g. "
+                "model": ("MODEL", {"lazy": True, "tooltip": "MiniMax H3 transformer, e.g. "
                                                "minimax_h3_fl2va_*.safetensors (UNETLoader)."}),
-                "clip": ("CLIP", {"tooltip": "MiniMax H3 text encoder "
+                "clip": ("CLIP", {"lazy": True, "tooltip": "MiniMax H3 text encoder "
                                              "(CLIPLoader, type 'minimax')."}),
-                "video_vae": ("VAE", {"tooltip": "minimax_h3_video_vae_*.safetensors"}),
-                "audio_vae": ("VAE", {"tooltip": "minimax_h3_audio_vae_*.safetensors"}),
+                "video_vae": ("VAE", {"lazy": True, "tooltip": "minimax_h3_video_vae_*.safetensors"}),
+                "audio_vae": ("VAE", {"lazy": True, "tooltip": "minimax_h3_audio_vae_*.safetensors"}),
                 "images": ("IMAGE", {"tooltip": "The full card deck from the card loader."}),
                 "animation_prompts": ("STRING", {"forceInput": True}),
                 "storyboard_data": ("STRING", {"forceInput": True}),
@@ -6283,12 +6403,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             },
             "optional": {
                 "segments_per_queue": ("INT", {
-                    "default": 4, "min": 1, "max": 999,
-                    "tooltip": "How many segments to render in ONE queue. ComfyUI keeps every "
-                               "node's output alive until the queue ends, and a single decoded "
-                               "clip is over a gigabyte, so expanding a whole song at once "
-                               "exhausts memory and OOMs. Render a few at a time and queue "
-                               "again - finished clips are skipped.",
+                    "default": 0, "min": 0, "max": 999,
+                    "tooltip": "How many segments to render in ONE queue. H3 is loaded again "
+                               "for every queue. 0 = automatic: the whole song when ComfyUI "
+                               "runs with --cache-none, otherwise 4, because the other cache "
+                               "modes can keep every decoded clip (about a gigabyte each) in "
+                               "memory until the queue ends. You can stop a queue at any "
+                               "time - finished clips are skipped when you queue again.",
                 }),
                 "resume": ("BOOLEAN", {
                     "default": True,
@@ -6327,10 +6448,33 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     def IS_CHANGED(cls, **kwargs):
         return _segments_cache_key(kwargs)
 
+    @staticmethod
+    def _split_segments(wanted, run_dir, resume):
+        """Segments still to render as (index, segment), and the indexes already on disk."""
+        clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
+        pending, already = [], []
+        for i, seg in enumerate(wanted):
+            idx = int(seg.get("segment_index", i))
+            clip_path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4") if clips_dir else ""
+            if resume and clip_path and os.path.isfile(clip_path):
+                already.append(i)
+            else:
+                pending.append((i, seg))
+        return pending, already
+
+    def check_lazy_status(self, storyboard_data, run_dir, model=None, clip=None,
+                          video_vae=None, audio_vae=None, max_segments=999, resume=True,
+                          **_):
+        """Load H3 only when there is a clip to render."""
+        segments = json.loads(storyboard_data).get("segments", [])
+        pending, _done = self._split_segments(segments[:max_segments], run_dir, resume)
+        return _missing_models(model=model, clip=clip, video_vae=video_vae,
+                               audio_vae=audio_vae) if pending else []
+
     def render_segments(self, force_rerun, model, clip, video_vae, audio_vae, images,
                         animation_prompts, storyboard_data, run_dir, width, height, fps,
                         seed, steps, sampler_name, scheduler, max_segments=999,
-                        segments_per_queue=4, resume=True, seamless_chain=True):
+                        segments_per_queue=0, resume=True, seamless_chain=True):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -6345,26 +6489,19 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         deck = images.shape[0]
         wanted = segments[:max_segments]
 
-        # See LTXSegmentsRender: one queue holds every decoded clip alive at
-        # once, so a whole song in one queue runs the machine out of memory.
         clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
-        pending, already = [], []
-        for i, seg in enumerate(wanted):
-            idx = int(seg.get("segment_index", i))
-            clip_path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4") if clips_dir else ""
-            if resume and clip_path and os.path.isfile(clip_path):
-                already.append(i)
-            else:
-                pending.append((i, seg))
+        pending, already = self._split_segments(wanted, run_dir, resume)
+        per_queue = _segments_this_queue(segments_per_queue)
 
         if resume:
-            batch = pending[:max(1, int(segments_per_queue))]
+            batch = pending[:per_queue]
         else:
             # See LTXSegmentsRender: batching a full re-render would never finish.
             batch = pending
             _safe_print("[MiniMaxSegmentsRender] resume is OFF: rendering all "
-                        f"{len(batch)} segment(s) in this single queue - this is the "
-                        "setting that runs out of memory on a long song.")
+                        f"{len(batch)} segment(s) in this single queue."
+                        + ("" if _outputs_freed_early() else
+                           " This can run out of memory on a long song."))
         remaining_after = len(pending) - len(batch)
 
         if not batch:
@@ -6494,7 +6631,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             saver_kwargs = dict(force_rerun=False, video=video.out(0), run_dir=run_dir,
                                 segment_index=seg.get("segment_index", i),
                                 storyboard_data=storyboard_data,
-                                per_queue=max(1, int(segments_per_queue)) if resume else 0,
+                                # 0 when this queue renders everything that is left.
+                                per_queue=per_queue if remaining_after else 0,
                                 last_frame=handoff.out(0))
             if chain is not None:
                 saver_kwargs["after"] = chain.out(0)
@@ -6526,7 +6664,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                      f"(~{VIDEO_PROMPT_BUDGETS['MiniMax H3']} chars), keeping camera,\n"
                      f" action and the continuity clause; decorative style sentences were dropped.")
         if remaining_after:
-            more = -(-remaining_after // max(1, int(segments_per_queue)))   # ceil
+            more = -(-remaining_after // per_queue)   # ceil
             plan += (f"\n {remaining_after} segment(s) still to render after this queue.\n"
                      f" Set the Queue batch count to {more} and queue once - finished clips "
                      f"are skipped.")
@@ -6641,6 +6779,12 @@ class SegmentVideoSaver(ForceRerunMixin):
             _safe_print(f"[SegmentVideoSaver] {report}")
             return {"ui": {"text": (report,)}, "result": ("", video, report)}
 
+        # Hand on the file, not the frames. ComfyUI keeps this node's outputs until
+        # the whole queue is done, even with --cache-none, and a decoded clip is
+        # about a gigabyte - a song's worth of them would fill the memory.
+        if ComfyInputImpl is not None:
+            video = ComfyInputImpl.VideoFromFile(path)
+
         # The clip's true final frame, kept next to it so the NEXT segment can
         # start from exactly this image - across queues, not just within one.
         if last_frame is not None:
@@ -6680,8 +6824,8 @@ class SegmentVideoSaver(ForceRerunMixin):
                                 f"{int(per_queue)} per queue. Set the Queue batch count to "
                                 f"{queues} and queue once.")
                 else:
-                    rows.append(f" {len(missing)} segment(s) left - queue Part 3 again until "
-                                f"none remain (finished clips are skipped).")
+                    rows.append(f" {len(missing)} segment(s) left. If this queue stops before they "
+                                f"are done, queue again - finished clips are skipped.")
             else:
                 rows.append(" All segments rendered - the stitcher can build the final cut.")
         rows.append(bar)
@@ -6911,10 +7055,9 @@ class VideoSegmentStitcher(ForceRerunMixin):
         if missing:
             shown = ", ".join(str(m) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
             rows.append(f" NOT RENDERED : segment(s) {shown}")
-            rows.append(f"                {len(missing)} left; each queue renders a batch "
-                        f"(segments_per_queue, default 4),")
-            rows.append(f"                so set the Queue batch count to "
-                        f"~{-(-len(missing) // 4)} and queue once")
+            rows.append(f"                {len(missing)} left; queue again to continue. At 4 per queue "
+                        f"(segments_per_queue)")
+            rows.append(f"                that takes a Queue batch count of ~{-(-len(missing) // 4)}")
         if not indexed:
             rows.append(" WARNING      : these clips came from a shared output folder and are")
             rows.append("                NOT tied to this project - wire the clip saver in Part 3")

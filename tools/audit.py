@@ -296,6 +296,30 @@ for cls, tagname in (("LTXSegmentsRender", "LTX"), ("MiniMaxSegmentsRender", "Mi
     check("%s seamless chain: 3/4 banners start on previous handoff" % tagname, chained == 3, chained)
     check("%s seamless chain: every saver stores its handoff frame" % tagname, savers_fed)
 
+# ---- H3 is loaded once, and only when it is needed --------------------------
+rd8 = tempfile.mkdtemp(prefix="audit_lazy_")
+long_song = json.dumps({"segments": [dict(segment_index=i, start_time=i * 6.0,
+                                          end_time=i * 6 + 6.0, duration=6.0, lyrics="x",
+                                          section_type="verse") for i in range(9)],
+                        "card_count": 10})
+real_mode = n._outputs_freed_early
+for early, expected in ((True, 9), (False, 4)):
+    n._outputs_freed_early = lambda early=early: early
+    o8 = MM.render_segments(False, "M", "C", "V", "A", torch.zeros((10, 32, 32, 3)),
+                            json.dumps(["p"] * 9), long_song, rd8, 768, 512, 24, 7, 8,
+                            "res_multistep", "simple", segments_per_queue=0)
+    check("automatic batch, --cache-none %s" % early, o8["result"][2] == expected,
+          o8["result"][2])
+n._outputs_freed_early = real_mode
+check("H3 is requested while clips are missing",
+      MM.check_lazy_status(storyboard_data=long_song, run_dir=rd8)
+      == ["model", "clip", "video_vae", "audio_vae"])
+os.makedirs(os.path.join(rd8, "clips"))
+for i in range(9):
+    open(os.path.join(rd8, "clips", "clip_%03d.mp4" % i), "wb").write(b"x")
+check("H3 is not requested for a finished song",
+      MM.check_lazy_status(storyboard_data=long_song, run_dir=rd8) == [])
+
 # ---- report ----------------------------------------------------------------
 print("")
 print("=" * 70)
