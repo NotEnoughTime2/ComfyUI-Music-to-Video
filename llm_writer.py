@@ -703,6 +703,10 @@ How to write "description":
   hands." Choose the move that leads from the first framing to the second. Use only
   these terms:
 """ + "\n".join("    " + row for row in h3_prompt.CAMERA_GUIDE.split("\n")) + """
+- Say where a larger move ends: "... moves in an arc shot to the left around the
+  singer until she faces the camera".
+- Name the subject's clothes, hair and key objects as the picture prompts do. What is
+  not named can change during the clip.
 - Amplitude is "with small amplitude" or "with large amplitude", speed is "at slow
   speed" or "at fast speed". Leave either out when it is medium or normal.
 - Concrete things a camera can see. No mood words, no lyrics quoted, no dialogue.

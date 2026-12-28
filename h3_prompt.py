@@ -41,7 +41,7 @@ rolls clockwise / rolls counterclockwise: the camera turns around the lens axis"
 _CAMERA_RE = re.compile(
     r"\b(zoom(s|ing)? (in|out)|push(es|ing)? in|pull(s|ing)? out|"
     r"pan(s|ning)? (left|right)|truck(s|ing)? (left|right)|tilt(s|ing)? (up|down)|"
-    r"pedestal(s|ing)? (up|down)|arc shot|tracking shot|static shot|"
+    r"pedestal(s|ing)? (up|down)|arc shot|orbit(s|ing)?|tracking shot|static shot|"
     r"shak(es|ing) (slightly|strongly)|pov|roll(s|ing)? (clockwise|counterclockwise))\b", re.I)
 
 _LANDING = ("By the end of the shot the pose, spacing and composition settle into those "
