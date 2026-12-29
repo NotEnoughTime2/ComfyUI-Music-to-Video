@@ -749,7 +749,7 @@ def _validate_stage_c(obj, positions, strict):
     entries = [raw for raw in obj if isinstance(raw, dict)]
     out = {}
     for position, raw in enumerate(entries):
-        text = _clean(raw.get("description"), 1800)
+        text = h3_prompt.use_guide_terms(_clean(raw.get("description"), 1800))
         if len(text) == 1800 and ". " in text:
             text = text[:text.rfind(". ") + 1]
         if not text:
@@ -795,8 +795,8 @@ def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
                 got = _validate_stage_c(extract_json(reply), positions, strict=attempt == 0)
                 break
             except Exception as exc:
-                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]} "
-                            f"attempt {attempt + 1} unusable ({exc}).")
+                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]}: {exc}. "
+                            + ("Asking the model once more." if attempt == 0 else "Giving up."))
         if got is None:
             raise LLMUnavailable("The model could not write the MiniMax H3 prompts for clips "
                                  f"{positions[0]}-{positions[-1]}.")
