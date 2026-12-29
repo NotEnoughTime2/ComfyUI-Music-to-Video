@@ -44,6 +44,8 @@ adapted to run on AMD GPUs with ROCm.
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
 - **[Cuts stay on the song](#8-final-cut):** every clip fills exactly its part of the song.
   Before, H3 clips came out 1-3 frames short and a 172 s song ended 3.8 s early.
+- **[Spare footage](#7-video--resumable-memory-safe-batches):** every H3 clip is also saved
+  untrimmed, so you can move a cut by hand.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
@@ -469,6 +471,14 @@ switch off to go back to card-to-card starts.
 > its old boundaries. For a fully seamless result, delete the run's `clips/` folder (or
 > start a new run) and render step 3 again.
 
+**Untrimmed copies &mdash; `save_untrimmed` (MiniMax H3, on by default).** H3 only renders
+certain lengths, so most clips come out longer than their segment and are cut to fit the
+song. The whole clip, with H3's own sound, is also saved as
+`clips_untrimmed/clip_NNN_full.mp4`. The final video never uses these; they are there for
+editing by hand. A chained clip starts on a repeat of the previous clip's last frame, so in
+the untrimmed copy skip frame 1. The next clip continues from the frame at the cut, not from
+the end of the untrimmed copy.
+
 While it runs you see, per segment: **NOW RENDERING** (which segment, its timecode, its
 cards, its seed, the **full motion prompt sent to LTX**), the two frames being fed in, a
 live **VRAM / commit / RAM** reading, and **CLIP SAVED** as each clip lands. All of the
@@ -505,6 +515,7 @@ output/storyboard_projects/<project>__<date-time>__<id>/
 ├── references/             every reference angle + references.txt
 ├── cards/                  card_0000.png ...
 ├── clips/                  clip_000.mp4 ... straight from LTX, one per segment
+├── clips_untrimmed/        clip_000_full.mp4 ... H3 clips before trimming
 ├── segments/               segment_000.mp4 ... each with its own slice of the song
 └── final_music_video.mp4   the whole video with the full original soundtrack
 ```

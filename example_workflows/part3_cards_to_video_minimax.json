@@ -605,6 +605,7 @@
         999,
         0,
         true,
+        true,
         true
       ],
       "title": "RENDER SEGMENTS (MiniMax H3, resumable)",

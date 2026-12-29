@@ -6692,6 +6692,15 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                "image; the previous clip only ends NEAR that card, so "
                                "each boundary shows a small jump.",
                 }),
+                "save_untrimmed": ("BOOLEAN", {
+                    "default": True,
+                    "label_on": "also save each clip untrimmed",
+                    "label_off": "save only the trimmed clips",
+                    "tooltip": "H3 renders more frames than a segment needs, and the extra "
+                               "ones are cut off. ON: the whole clip, with H3's own sound, "
+                               "is also saved in the run's clips_untrimmed folder, as spare "
+                               "footage for editing by hand. The final video never uses it.",
+                }),
             }
         }
 
@@ -6735,7 +6744,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     def render_segments(self, force_rerun, model, clip, video_vae, audio_vae, images,
                         animation_prompts, storyboard_data, run_dir, width, height, fps,
                         seed, steps, sampler_name, scheduler, max_segments=999,
-                        segments_per_queue=0, resume=True, seamless_chain=True):
+                        segments_per_queue=0, resume=True, seamless_chain=True,
+                        save_untrimmed=True):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -6899,6 +6909,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                 # 0 when this queue renders everything that is left.
                                 per_queue=per_queue if remaining_after else 0,
                                 last_frame=handoff.out(0))
+            if save_untrimmed:
+                full = graph.node("CreateVideo", id=f"full{i}",
+                                  images=frames_out.out(0), audio=audio_out.out(0),
+                                  fps=float(fps))
+                saver_kwargs["untrimmed"] = full.out(0)
             if chain is not None:
                 saver_kwargs["after"] = chain.out(0)
             chain = graph.node("SegmentVideoSaver", id=f"save{i}", **saver_kwargs)
@@ -7006,6 +7021,9 @@ class SegmentVideoSaver(ForceRerunMixin):
                 # NEXT segment can start from it (seamless chaining), even when
                 # that segment renders in a later queue.
                 "last_frame": ("IMAGE", ),
+                # The clip before its surplus frames were cut off. Saved in a
+                # folder of its own, so the stitcher never picks it up.
+                "untrimmed": ("VIDEO", ),
             }
         }
 
@@ -7015,8 +7033,18 @@ class SegmentVideoSaver(ForceRerunMixin):
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
+    @staticmethod
+    def _write_mp4(video, path):
+        if ComfyVideoTypes is not None:
+            video.save_to(path,
+                          format=ComfyVideoTypes.VideoContainer.MP4,
+                          codec=ComfyVideoTypes.VideoCodec.H264)
+        else:
+            video.save_to(path)
+
     def save_segment(self, video, run_dir, segment_index, storyboard_data=None,
-                     force_rerun=False, after=None, per_queue=0, last_frame=None):
+                     force_rerun=False, after=None, per_queue=0, last_frame=None,
+                     untrimmed=None):
         fallback = folder_paths.get_output_directory() if folder_paths else "."
         target_dir = run_dir if (run_dir and os.path.isdir(run_dir)) else fallback
         clips_dir = os.path.join(target_dir, "clips")
@@ -7028,12 +7056,7 @@ class SegmentVideoSaver(ForceRerunMixin):
             os.remove(path)          # re-render replaces this segment in place
 
         try:
-            if ComfyVideoTypes is not None:
-                video.save_to(path,
-                              format=ComfyVideoTypes.VideoContainer.MP4,
-                              codec=ComfyVideoTypes.VideoCodec.H264)
-            else:
-                video.save_to(path)
+            self._write_mp4(video, path)
         except Exception as exc:
             report = f"Could not write clip {idx}: {exc}"
             _safe_print(f"[SegmentVideoSaver] {report}")
@@ -7057,6 +7080,20 @@ class SegmentVideoSaver(ForceRerunMixin):
                 _safe_print(f"[SegmentVideoSaver] Could not save the handoff frame "
                             f"for segment {idx}: {exc}")
 
+        # Spare footage only: a failure here must not cost the clip itself.
+        untrimmed_row = None
+        if untrimmed is not None:
+            spare_dir = os.path.join(target_dir, "clips_untrimmed")
+            spare_path = os.path.join(spare_dir, f"clip_{idx:03d}_full.mp4")
+            try:
+                os.makedirs(spare_dir, exist_ok=True)
+                if os.path.isfile(spare_path):
+                    os.remove(spare_path)
+                self._write_mp4(untrimmed, spare_path)
+                untrimmed_row = f" Full   : {spare_path}"
+            except Exception as exc:
+                untrimmed_row = f" Full   : could not be saved ({exc})"
+
         total = 0
         if storyboard_data:
             try:
@@ -7070,6 +7107,8 @@ class SegmentVideoSaver(ForceRerunMixin):
         rows = [bar, f" CLIP SAVED   segment {idx + 1}" + (f" of {total}" if total else ""), bar,
                 f" File   : {path}",
                 f" In run : {len(have)}" + (f" of {total} clips present" if total else " clip(s)")]
+        if untrimmed_row:
+            rows.append(untrimmed_row)
         if total:
             missing = [i for i in range(total)
                        if f"clip_{i:03d}.mp4" not in have]
