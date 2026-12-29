@@ -39,7 +39,8 @@ adapted to run on AMD GPUs with ROCm.
 - **MiniMax H3 Turbo:** `music_video_ALL_IN_ONE_MINIMAX.json` uses the 8-step Turbo LoRA,
   and `part3_cards_to_video_minimax_turbo.json` is new.
   `util_merge_h3_turbo_lora.json` saves H3 with the LoRA inside it, which frees about 38 GB
-  of GPU memory when ComfyUI runs with `--highvram`.
+  of GPU memory when ComfyUI runs with `--highvram`. `util_merge_h3_ref2va_turbo_lora.json`
+  does the same for the ref2va model.
 - **[H3 loads once](#7-video--resumable-memory-safe-batches):** with `--cache-none`, MiniMax H3
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
 - **[Cuts stay on the song](#8-final-cut):** every clip fills exactly its part of the song.
@@ -502,7 +503,8 @@ of its own, and describe the shot yourself after a `|` if you like:
 
 - **Models:** connect the ref2va transformer, with its own Turbo LoRA, to `ref_model`.
   `music_video_ALL_IN_ONE_MINIMAX.json` has both loaders. If you don't have the files and leave the
-  boxes empty, delete the two loaders.
+  boxes empty, delete the two loaders. With a merged file from
+  `util_merge_h3_ref2va_turbo_lora.json`, bypass the **ref2va Turbo LoRA** node.
 - **Pictures:** the singer and the place come from the run's `references/` folder. The place is only
   used when one of the clip's two cards is set there. Connect your own to `singer_image` and
   `place_image` to use those instead.
