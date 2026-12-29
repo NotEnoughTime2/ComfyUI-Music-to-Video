@@ -1288,7 +1288,7 @@ def _lyrics_sheet(data):
             bar, ""]
 
     for seg in segments:
-        rows.append(f"[{seg['segment_index']:03d}]  {_fmt_time(seg['start_time'])} - "
+        rows.append(f"[{seg['segment_index'] + 1:03d}]  {_fmt_time(seg['start_time'])} - "
                     f"{_fmt_time(seg['end_time'])}   ({seg['duration']:.2f}s)")
         text = seg.get("lyrics", "")
         if text == INSTRUMENTAL:
@@ -1322,12 +1322,12 @@ def _timeline_table(data, title, approved, notes, hint_lines):
         f" Lyrics    : {data.get('lyric_source', 'custom_lyrics')}"
         f"   ({sum(1 for s in segments if s.get('lyrics') != INSTRUMENTAL)}/{len(segments)} segments with words)",
         "-" * 78,
-        " IDX   START      END        DUR      LYRICS",
+        " CLIP  START      END        DUR      LYRICS",
     ]
     for seg in segments:
         flag = " " if MIN_SEGMENT_SEC - 0.01 <= seg["duration"] <= MAX_SEGMENT_SEC + 0.01 else "!"
         rows.append(
-            f" {seg['segment_index']:03d}{flag} {_fmt_time(seg['start_time'])}   "
+            f" {seg['segment_index'] + 1:03d}{flag} {_fmt_time(seg['start_time'])}   "
             f"{_fmt_time(seg['end_time'])}   {seg['duration']:5.2f}s   {_wrap(seg['lyrics'], 44, 46)}"
         )
 
@@ -6626,7 +6626,8 @@ def _clip_numbers(text, total, field):
             raise ValueError(f"{field}: '{part}' is not a clip number. Write for example 4, 7-9.")
         low, high = int(match[1]), int(match[2] or match[1])
         if not 1 <= low <= high <= total:
-            raise ValueError(f"{field}: '{part}' is outside this song's clips, 1 to {total}.")
+            raise ValueError(f"{field}: '{part}' is outside this song's clips. They count from "
+                             f"1 to {total}, as in the timeline and the segment table.")
         out += range(low - 1, high)
     return out
 
@@ -6634,7 +6635,8 @@ def _clip_numbers(text, total, field):
 def _reference_choices(singing_clips, reference_clips, segments):
     """
     {segment index: {"words", "action"}} for the clips that render with ref2va.
-    No words means a clip that only uses the reference pictures.
+    No words means a clip that only uses the reference pictures, which is also what
+    a singing clip becomes when the timeline has no words for it.
     """
     total = len(segments)
     chosen = {i: {"words": "", "action": ""}
@@ -6652,17 +6654,11 @@ def _reference_choices(singing_clips, reference_clips, segments):
             old = singing.get(i, {"words": "", "action": ""})
             singing[i] = {"words": words or old["words"],
                           "action": " ".join(action.split()) or old["action"]}
-    silent = []
     for i, choice in singing.items():
         if not choice["words"]:
+            # Nothing to sing in this part of the song: it stays a reference clip.
             lyric = " ".join(str(segments[i].get("lyrics") or "").split())
-            if not lyric or lyric == INSTRUMENTAL:
-                silent.append(str(i + 1))
-            choice["words"] = lyric
-    if silent:
-        raise ValueError(f"singing_clips: the timeline has no words for clip {', '.join(silent)}. "
-                         f"Write them on a line of their own, e.g. {silent[0]}: the words sung, "
-                         "or move the clip to reference_clips.")
+            choice["words"] = "" if lyric == INSTRUMENTAL else lyric
     return {**chosen, **singing}
 
 
@@ -6789,7 +6785,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     Clips named in `singing_clips` or `reference_clips` take the ref2va model
     instead: reference pictures and the start frame, no end card, and for singing
     the song itself locked into the latent, which is what the lips follow. The two
-    models do not fit in memory together, so one queue only renders clips of one
+    models are about 40 GB each at full precision, so one queue only renders clips of one
     kind and stops where the kind changes.
 
     There is deliberately no negative prompt: MiniMax H3 is guidance-free, the
@@ -6872,7 +6868,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "placeholder": "singing clips, e.g. 4, 7-9",
                     "tooltip": "Clips where the singer sings on camera, by their number in the "
                                "segment table: 4, 7-9. They render with ref_model, locked to "
-                               "their part of the song. The words come from the timeline. To "
+                               "their part of the song. The words come from the timeline; a clip "
+                               "without words there becomes a reference clip. To "
                                "correct them, give the clip its own line, and add what happens "
                                "after a | if you like:\n"
                                "7: Your children have their own front doors. | She lifts her "
@@ -7011,11 +7008,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "Singing or reference clips use another H3 model than the rest, and a queue "
                     "renders with one of them. Switch 'resume' back on; to redo clips, delete "
                     "their clip_NNN.mp4 files.")
-        # Two H3 models do not fit in memory together: stop where the kind changes.
+        # One H3 model per queue: stop where the kind changes.
         batch = _same_model(batch, special)
         remaining_after = len(pending) - len(batch)
         by_reference = bool(batch) and batch[0][0] in special
-        song, pictures = None, {}
+        song, pictures, wordless = None, {}, []
         for i in sorted(special):
             if i >= len(wanted):
                 continue
@@ -7030,6 +7027,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             _require_core_nodes("MiniMaxH3ReferenceToVideo", "MiniMaxH3AddGuide", "ColorTransfer",
                                 "SetLatentNoiseMask", "LTXVConcatAVLatent",
                                 "LTXVSeparateAVLatent", "VAEEncodeAudio", "SolidMask")
+            wordless = [str(i + 1) for i, _ in batch if not special[i]["words"]
+                        and i not in _clip_numbers(reference_clips or "", len(segments),
+                                                   "reference_clips")]
             if any(special[i]["words"] for i, _ in batch):
                 song = _load_song(data.get("audio_path"))
 
@@ -7241,10 +7241,14 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                      f" Set the Queue batch count to {more} and queue once - finished clips "
                      f"are skipped.")
             if len({i in special for i, _ in pending}) > 1:
-                plan += ("\n A queue renders either normal clips or singing/reference clips, "
-                         "because the two\n H3 models do not fit in memory together.")
+                plan += ("\n This queue stops where the next clip needs the other H3 model. "
+                         "That is normal:\n each queue loads one of the two.")
         else:
             plan += "\n This queue finishes the song - the stitcher can build the final cut next."
+        if wordless:
+            plan += (f"\n No words in the timeline for singing clip(s) {', '.join(wordless)}: "
+                     "rendered as reference clips.\n To have them sung, write the words in "
+                     f"singing_clips, e.g. {wordless[0]}: the words sung")
         if len(segments) > len(wanted):
             plan += f"\n max_segments capped this at {len(wanted)} of {len(segments)} segments."
         plan += "\n" + bar

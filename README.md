@@ -492,7 +492,8 @@ can give single clips to the **ref2va** model instead, by their number in the se
 | `singing_clips` | The singer sings the clip's words. Its part of the song is locked into the render, so the lips follow it. |
 | `reference_clips` | No singing. The reference pictures keep the character and the place the same. |
 
-Write `4, 7-9` or `all`. The words come from the timeline. To correct them, give the clip a line
+Write `4, 7-9` or `all`. The words come from the timeline, and a clip without words
+there renders as a reference clip. To correct them, give the clip a line
 of its own, and describe the shot yourself after a `|` if you like:
 
 ```
@@ -508,7 +509,7 @@ of its own, and describe the shot yourself after a `|` if you like:
   `place_image` to use those instead.
 - **Joins:** the clip starts on the previous clip's last frame and its colours are matched to it.
   It does not aim for the next card. The clip after it continues from wherever it ended.
-- **Queues:** the two H3 models are too large to be in memory together, so a queue stops where the
+- **Queues:** each queue loads only one of the two H3 models to save memory, so it stops where the
   kind of clip changes. The plan shows how many queues are left; set the Queue batch count to that.
   Fewer switches between the two kinds means less loading.
 - **Settings:** these clips use the node's `steps` and `scheduler`, always with the `euler` sampler,
