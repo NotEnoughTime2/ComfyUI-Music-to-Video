@@ -1,0 +1,121 @@
+{
+  "AudioLyricsSegmenter": {
+    "outputs": {
+      "1": {
+        "name": "CLIP_COUNT"
+      }
+    }
+  },
+  "SongTimelineReview": {
+    "inputs": {
+      "segment_durations": {
+        "name": "clip_durations"
+      }
+    },
+    "outputs": {
+      "4": {
+        "name": "CLIP_COUNT"
+      }
+    }
+  },
+  "StoryboardCardSelector": {
+    "outputs": {
+      "2": {
+        "name": "CLIP_LYRICS"
+      }
+    }
+  },
+  "KeyframePairBatcher": {
+    "inputs": {
+      "segment_index": {
+        "name": "clip_index"
+      }
+    },
+    "outputs": {
+      "5": {
+        "name": "IS_LAST_CLIP"
+      },
+      "6": {
+        "name": "CLIP_INFO"
+      },
+      "7": {
+        "name": "CLIP_INDEX"
+      }
+    }
+  },
+  "LTXSegmentsRender": {
+    "inputs": {
+      "max_segments": {
+        "name": "max_clips"
+      },
+      "segments_per_queue": {
+        "name": "clips_per_queue"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "CLIPS_DONE"
+      },
+      "2": {
+        "name": "CLIP_COUNT"
+      }
+    }
+  },
+  "MiniMaxSegmentsRender": {
+    "inputs": {
+      "max_segments": {
+        "name": "max_clips"
+      },
+      "segments_per_queue": {
+        "name": "clips_per_queue"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "CLIPS_DONE"
+      },
+      "2": {
+        "name": "CLIP_COUNT"
+      }
+    }
+  },
+  "SegmentVideoSaver": {
+    "inputs": {
+      "segment_index": {
+        "name": "clip_index"
+      }
+    }
+  },
+  "VideoSegmentStitcher": {
+    "inputs": {
+      "segment_folder": {
+        "name": "clip_folder"
+      },
+      "audio_per_segment": {
+        "name": "audio_per_clip"
+      },
+      "after_segments": {
+        "name": "after_clips"
+      }
+    },
+    "outputs": {
+      "1": {
+        "name": "CUT_CLIPS_DIR"
+      }
+    }
+  },
+  "MusicVideoStatus": {
+    "inputs": {
+      "segment_folder": {
+        "name": "clip_folder"
+      }
+    }
+  },
+  "StoryboardProjectLoad": {
+    "outputs": {
+      "7": {
+        "name": "CLIP_COUNT"
+      }
+    }
+  }
+}

@@ -96,11 +96,11 @@ song ──► lyrics + beat-aware timeline ──► reference sheets ──►
 2. Open **`example_workflows/music_video_ALL_IN_ONE.json`**.
 3. Load your song in the **Your song** node and press **Queue**.
 4. Read the panels &mdash; timeline, full lyrics, references, every card prompt. Adjust
-   `style_preset` / `prompt_approach` / segment timings if you want. Nothing has been
+   `style_preset` / `prompt_approach` / clip timings if you want. Nothing has been
    written yet and no model has loaded.
 5. Flip **`approve_timeline`** &rarr; Queue. References and **all cards** render.
 6. Flip **`approve_cards`** &rarr; Queue. Video renders in memory-safe batches of four
-   segments by default. Queue again until the status reports that every clip is present;
+   clips by default. Queue again until the status reports that every clip is present;
    completed clips are skipped and the final cut is rebuilt from the available clips.
 
 Two stops, followed by as many video batches as the song needs. Finished work stays on
@@ -109,17 +109,26 @@ ComfyUI's Queue batch count to the number reported by the status panel and queue
 
 ---
 
+> **Clip or segment?** A *clip* is one piece of the song and the video rendered for it. Node
+> class names, the run's `segments/` folder and saved workflow files still say `segment`
+> inside, so older workflows keep working. ComfyUI shows the boxes with the names used here:
+> `clips_per_queue` is `segments_per_queue` in a workflow file, `clip_durations` is
+> `segment_durations`, `max_clips` is `max_segments`. An older ComfyUI may still show the
+> `segment` names.
+
+---
+
 ## Workflows Included (`example_workflows/`)
 
 Two axes: where the **song** comes from (a file you load, or MiniMax Music 3
-generating one from a caption), and which **video** backend renders the segments.
+generating one from a caption), and which **video** backend renders the clips.
 
 ### All-In-One Workflows
 | Workflow File | Song source | Video | Best For |
 | :--- | :--- | :--- | :--- |
 | **`music_video_ALL_IN_ONE.json`** | audio file | LTX 2.5 | **Start here.** Everything in one graph: two stops, then resumable video batches. |
 | **`music_video_ALL_IN_ONE_LTX.json`** | audio file | LTX 2.5 | The LTX-named copy of the flagship, for keeping an LTX-only set together. |
-| **`music_video_ALL_IN_ONE_MINIMAX.json`** | audio file | **MiniMax H3** | Same pipeline, segments rendered by MiniMax H3 instead of LTX. |
+| **`music_video_ALL_IN_ONE_MINIMAX.json`** | audio file | **MiniMax H3** | Same pipeline, clips rendered by MiniMax H3 instead of LTX. |
 | **`music_video_MINIMAX_AUDIO_TO_LTX_VIDEO.json`** | MiniMax Music 3 | LTX 2.5 | Generating custom music *and* video from prompts, rendered by LTX. |
 | **`music_video_MINIMAX_AUDIO_TO_MINIMAX_VIDEO.json`** | MiniMax Music 3 | **MiniMax H3** | End-to-end MiniMax: caption in, song and video out. |
 
@@ -132,7 +141,7 @@ generating one from a caption), and which **video** backend renders the segments
 | **`part2_storyboard_cards.json`** | image model | Step 2 &mdash; turnaround reference sheets and keyframe cards. |
 | **`part2_storyboard_cards_ltx.json`** | image model | Step 2, LTX-named copy. |
 | **`part2_storyboard_cards_minimax.json`** | image model | Step 2, MiniMax-named copy. |
-| **`part3_cards_to_video.json`** | LTX 2.5 | Step 3 &mdash; card deck assembly, video segments, audio stitching. |
+| **`part3_cards_to_video.json`** | LTX 2.5 | Step 3 &mdash; card deck assembly, video clips, audio stitching. |
 | **`part3_cards_to_video_ltx.json`** | LTX 2.5 | Step 3, LTX-named copy. |
 | **`part3_cards_to_video_minimax.json`** | **MiniMax H3** | Step 3 rendered by MiniMax H3. |
 
@@ -149,9 +158,9 @@ generating one from a caption), and which **video** backend renders the segments
 | Text encoder | Gemma 3 12B (`type: ltxv`) | Qwen3-VL 32B (`type: minimax`) |
 | VAEs | `ltx-2.5-video-vae`, `ltx-2.5-audio-vae` | `minimax_h3_video_vae`, `minimax_h3_audio_vae` |
 | Guidance | Dual-CFG, positive + negative | Guidance-free &mdash; **no negative prompt** |
-| Clip length | frames&nbsp;&minus;&nbsp;1 divisible by 8 (&plusmn;0.17s at 24 fps) | 5&nbsp;+&nbsp;17k frames, rounded up and trimmed to the segment before saving |
+| Clip length | frames&nbsp;&minus;&nbsp;1 divisible by 8 (&plusmn;0.17s at 24 fps) | 5&nbsp;+&nbsp;17k frames, rounded up and trimmed to its part of the song before saving |
 
-Both render up to `segments_per_queue` segments per execution, save each clip into the run as
+Both render up to `clips_per_queue` clips per execution, save each clip into the run as
 it finishes, and skip completed clips on the next queue. LTX defaults to 4, which keeps peak
 memory bounded for long songs. MiniMax H3 defaults to 0 (automatic): the whole song in one
 queue with ComfyUI's `--cache-none`, otherwise 4. Set ComfyUI's Queue batch count from the status panel to
@@ -219,7 +228,7 @@ This also works after a restart and with ComfyUI's `--cache-none`. Two things to
 | **`music_video_ALL_IN_ONE.json`** | **Start here.** Everything in one graph: two stops, then resumable video batches. |
 | `part1_song_to_timeline.json` | Plan only &mdash; song &rarr; lyrics &rarr; timeline &rarr; prompts &rarr; saved project. No GPU model loads, so it's fast to iterate on. |
 | `part2_storyboard_cards.json` | Render references and cards for a saved project. |
-| `part3_cards_to_video.json` | Render video segments and the final cut for a saved project. |
+| `part3_cards_to_video.json` | Render video clips and the final cut for a saved project. |
 
 The three parts read and write the same run folder, so you can mix them: plan in Part 1,
 render cards in Part 2, come back tomorrow and render video in Part 3.
@@ -231,22 +240,21 @@ render cards in Part 2, come back tomorrow and render video in Part 3.
 ### 1. Song &rarr; timeline, cut on the beat
 
 `AudioLyricsSegmenter` measures the song, transcribes the lyrics with timestamps, and
-splits the track into segments of **5&ndash;10 seconds**, placing every word in the segment
+splits the track into clips of **5&ndash;10 seconds**, placing every word in the clip
 it is sung in. It also analyses tempo, key, energy, brightness and percussiveness.
 
-Segment boundaries are then **moved onto detected beats** wherever that keeps both
-neighbours inside the 5&ndash;10s rule. Because each clip's length follows its segment
-exactly, **every cut in the finished video lands on a beat of the song.** The video model
+Clip boundaries are then **moved onto detected beats** wherever that keeps both
+neighbours inside the 5&ndash;10s rule. Because each clip has exactly the length planned here, **every cut in the finished video lands on a beat of the song.** The video model
 cannot hear your track &mdash; this is where the sense of rhythm actually comes from.
 
-**N segments &rarr; N+1 cards.** A 3-minute song at 6s per segment gives 30 segments and 31
+**N clips &rarr; N+1 cards.** A 3-minute song at 6s per clip gives 30 clips and 31
 cards.
 
 ### 2. Stop 1 &mdash; review the plan
 
 `SongTimelineReview` prints the whole mapping and holds the workflow there. You can:
 
-- retime segments &mdash; type per-segment seconds into `segment_durations` (values are
+- retime clips &mdash; type per-clip seconds into `clip_durations` (values are
   clamped to 5&ndash;10s and the timeline is rebuilt to span the song exactly)
 - pick a **`style_preset`** &mdash; *Auto (match the music)* listens to the track and picks
   the look and palette from how it sounds, or force Photorealistic, Pencil drawing,
@@ -263,8 +271,8 @@ Before any prompt is written, the generator composes a **story**: one reading of
 the song as a journey through several locations, with a light arc that travels
 across the whole video (a minor-key song moves from deep night toward first
 light; a major-key one burns from morning down to dusk) and a concrete action
-per segment that advances the arc &mdash; opening, journey, rising, peak, turn,
-resolution &mdash; mapped from each segment's detected musical section. Every card
+per clip that advances the arc &mdash; opening, journey, rising, peak, turn,
+resolution &mdash; mapped from each clip's detected musical section. Every card
 is then a *different scene from that story*, the scene references are the
 story's actual locations, and the review sheet opens with the full synopsis so
 you can read the story before rendering a single image. The telling is seeded:
@@ -303,7 +311,7 @@ holds is split across GPU and system RAM automatically rather than failing.
 storyboard, a new seed gives a different reading of the same song.
 
 It runs in Part 1, before any renderer loads, and unloads itself when it is done.
-Budget roughly a minute per eight segments. **If the model cannot be loaded, or
+Budget roughly a minute per eight clips. **If the model cannot be loaded, or
 replies with something unusable, the node says so in the log and falls back to the
 rule tables** &mdash; the fallback is whole-deck on purpose, because mixing model prose
 and table prose in one storyboard reads worse than either on its own.
@@ -327,7 +335,7 @@ be mixed with the new prompts.
 | **follow the song** | Quiet passages hold a similar framing for two or three cards, loud passages cut between very different framings, and extreme close-ups and very wide shots are kept for the biggest moments. |
 
 *Follow the song* works with every writer. A model is given the loudness of the whole song and
-decides for itself; the rule tables work it out from each segment's energy. Anything about
+decides for itself; the rule tables work it out from each clip's energy. Anything about
 framing in `llm_instructions` is added to it.
 
 #### Prompts for MiniMax H3
@@ -394,9 +402,9 @@ Its `subject` / `setting` / `visual_style` / `motion_style` fields are
 
 | Approach | What you get |
 | :--- | :--- |
-| **Creative** *(default)* | Reads the whole song first &mdash; dominant mood, recurring imagery &mdash; then each segment mixes its own imagery with an idea borrowed from another verse, plus a cinematic idea (colour shifts, particles, surreal touches, travelling light). Feels like a music video. |
-| **Lyrics-focused** | Closely follows what is sung in that segment: its actions, objects, emotions, places. |
-| **Abstract** | A real abstract PAINTING, not a blur: the music chooses one art movement &mdash; analytic cubism (Picasso, Braque) for fractured driving rhythm, Kandinsky for kinetic brightness, Rothko colour-fields for slow ache, Pollock action painting for aggression, Mir&oacute; for pop, Malevich suprematism, Klee, Frankenthaler &mdash; and the whole deck stays inside that movement, each card a different composition within it. Loud segments render dense and saturated, quiet ones sparse. Change `llm_seed` to get a different movement from the same look's candidates. No people, no places, no photographic realism. |
+| **Creative** *(default)* | Reads the whole song first &mdash; dominant mood, recurring imagery &mdash; then each clip mixes its own imagery with an idea borrowed from another verse, plus a cinematic idea (colour shifts, particles, surreal touches, travelling light). Feels like a music video. |
+| **Lyrics-focused** | Closely follows what is sung in that clip: its actions, objects, emotions, places. |
+| **Abstract** | A real abstract PAINTING, not a blur: the music chooses one art movement &mdash; analytic cubism (Picasso, Braque) for fractured driving rhythm, Kandinsky for kinetic brightness, Rothko colour-fields for slow ache, Pollock action painting for aggression, Mir&oacute; for pop, Malevich suprematism, Klee, Frankenthaler &mdash; and the whole deck stays inside that movement, each card a different composition within it. Loud clips render dense and saturated, quiet ones sparse. Change `llm_seed` to get a different movement from the same look's candidates. No people, no places, no photographic realism. |
 
 Camera movement, dynamic lighting, and song structure dynamics are driven by **adaptive NLP & parametric audio signal analysis**:
 - **Adaptive NLP Lyric Analysis**: Dynamically extracts action verbs, visual nouns, sensory descriptors, and emotional tone for ANY lyric line without relying on rigid static word tables.
@@ -417,7 +425,7 @@ Consistency is the hard part: the same person must be the same person in card 3 
 | :--- | :--- | :--- |
 | **character** | when a subject is present (`subject_mode` != No People) | front &middot; three-quarter &middot; profile &middot; back &middot; portrait &middot; wardrobe detail |
 | **scene** | every location the lyrics keep returning to, plus the song's own setting | wide &middot; reverse &middot; high &middot; eye level &middot; detail &middot; empty |
-| **prop** | an object named in **two or more segments** &mdash; a letter, a clock, a guitar, a car | front &middot; three-quarter &middot; side &middot; back &middot; macro &middot; in hands |
+| **prop** | an object named in **two or more clips** &mdash; a letter, a clock, a guitar, a car | front &middot; three-quarter &middot; side &middot; back &middot; macro &middot; in hands |
 
 A song naming one place and no objects gets 2 references; one that travels and carries
 objects gets as many as it needs. **A reference no card uses is dropped** rather than
@@ -442,32 +450,32 @@ holds there until you flip `approve_cards`.
 ### 7. Video &mdash; resumable, memory-safe batches
 
 `LTXSegmentsRender` expands into one complete LTX 2.5 first/last-frame chain **per
-segment**. It renders `segments_per_queue` unfinished segments per execution (default 4),
+clip**. It renders `clips_per_queue` unfinished clips per execution (default 4),
 saves each clip immediately, and skips saved clips next time. `MiniMaxSegmentsRender`
 uses the same resume behavior with the MiniMax H3 graph.
 
 **Loading H3 once.** The video models are loaded again for every queue. ComfyUI's
 `--cache-none` releases each decoded clip once it is saved, so `MiniMaxSegmentsRender` then
-renders all unfinished segments in one queue. In the other cache modes decoded clips can stay
-in memory until the queue ends, so it renders 4. Set `segments_per_queue` to choose yourself.
+renders all unfinished clips in one queue. In the other cache modes decoded clips can stay
+in memory until the queue ends, so it renders 4. Set `clips_per_queue` to choose yourself.
 The image models and H3 are only loaded by a queue that renders something with them.
 
 **Seamless chaining &mdash; `seamless_chain` (on by default).** Cards alone are not enough
-to make segments join. A clip is only *pulled toward* its last card (guide strength 0.7,
-never a pin) and the stitcher then trims the final frames, so a segment that starts
-exactly **on** its card jumps at every boundary. With chaining on, **segment i+1 starts
-from the real frame segment i's clip ends on**, while its card stays the target the clip
+to make clips join. A clip is only *pulled toward* its last card (guide strength 0.7,
+never a pin) and the stitcher then trims the final frames, so a clip that starts
+exactly **on** its card jumps at every boundary. With chaining on, **each clip starts
+on the real last frame of the previous clip**, while its card stays the target the clip
 moves toward:
 
 ```
-seg1: card0 ──────────► card1        seg2 starts on seg1's ACTUAL last frame ──► card2
+clip1: card0 ──────────► card1        clip2 starts on clip1's ACTUAL last frame ──► card2
                     └── handoff ─────┘                                 └── handoff ──► ...
 ```
 
 The handoff frame is saved as `handoff_NNN.png` beside each clip, so chaining survives
-the batching &mdash; segment 9 rendered in a later queue still begins on segment 8's real
+the batching &mdash; clip 9 rendered in a later queue still begins on clip 8's real
 final frame. It is also the last frame that *survives the stitcher's trim*, so continuity
-holds in the final cut, not just in the raw clips. Segment 1 starts on card 0; turn the
+holds in the final cut, not just in the raw clips. Clip 1 starts on card 0; turn the
 switch off to go back to card-to-card starts.
 
 > Clips rendered before this feature have no handoff frames, so a part-rendered song keeps
@@ -475,7 +483,7 @@ switch off to go back to card-to-card starts.
 > start a new run) and render step 3 again.
 
 **Untrimmed copies &mdash; `save_untrimmed` (MiniMax H3, on by default).** H3 only renders
-certain lengths, so most clips come out longer than their segment and are cut to fit the
+certain lengths, so most clips come out longer than their part of the song and are cut to fit the
 song. The whole clip, with H3's own sound, is also saved as
 `clips_untrimmed/clip_NNN_full.mp4`. The final video never uses these; they are there for
 editing by hand. A chained clip starts on a repeat of the previous clip's last frame, so in
@@ -485,7 +493,7 @@ the end of the untrimmed copy.
 #### Singing clips (MiniMax H3)
 
 Normal clips move from one card to the next with H3's fl2va model. On `MiniMaxSegmentsRender` you
-can give single clips to the **ref2va** model instead, by their number in the segment table:
+can give single clips to the **ref2va** model instead, by their number in the clip table:
 
 | Box | What those clips do |
 |---|---|
@@ -515,7 +523,7 @@ of its own, and describe the shot yourself after a `|` if you like:
 - **Settings:** these clips use the node's `steps` and `scheduler`, always with the `euler` sampler,
   and render at least 124 frames, the shortest length the model was trained on.
 
-While it runs you see, per segment: **NOW RENDERING** (which segment, its timecode, its
+While it runs you see, per clip: **NOW RENDERING** (which clip, its timecode, its
 cards, its seed, the **full motion prompt sent to LTX**), the two frames being fed in, a
 live **VRAM / commit / RAM** reading, and **CLIP SAVED** as each clip lands. All of the
 queue's first/last frames are loaded and previewed *before* the first frame is sampled,
@@ -527,11 +535,11 @@ it should land on; raise toward 1.0 only if you want a dissolve between cards.
 
 ### 8. Final cut
 
-`VideoSegmentStitcher` joins **only this run's clips**, gives each segment its own slice
-of the song, and muxes the full original soundtrack. Any segment not yet rendered is named
+`VideoSegmentStitcher` joins **only this run's clips**, gives each clip its own slice
+of the song, and muxes the full original soundtrack. Any clip not yet rendered is named
 in the report rather than silently skipped.
 
-Each clip has to fill exactly the frames its segment owns. New H3 clips do. LTX clips, and
+Each clip has to fill exactly the frames its part of the song has. New H3 clips do. LTX clips, and
 clips rendered before this fix, can be a few frames off, so the stitcher slows or cuts them to
 fit and says so in the report. To repair a finished run, queue it again: no clip is rendered,
 only the final cut is redone.
@@ -550,7 +558,7 @@ output/storyboard_projects/<project>__<date-time>__<id>/
 ├── song.wav                a copy of your song, so the final mux always finds it
 ├── references/             every reference angle + references.txt
 ├── cards/                  card_0000.png ...
-├── clips/                  clip_000.mp4 ... straight from LTX, one per segment
+├── clips/                  clip_000.mp4 ... straight from the video model
 ├── clips_untrimmed/        clip_000_full.mp4 ... H3 clips before trimming
 ├── segments/               segment_000.mp4 ... each with its own slice of the song
 └── final_music_video.mp4   the whole video with the full original soundtrack
@@ -576,7 +584,7 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | Node | What it does |
 | :--- | :--- |
 | **`MusicVideoStatus`** | Live dashboard: which step you're stopped on, progress for cards and clips, and the exact next action. Never cached. |
-| **`AudioLyricsSegmenter`** | Song &rarr; duration, tempo/key/energy, beat grid, timed lyrics, beat-snapped segments, card count. |
+| **`AudioLyricsSegmenter`** | Song &rarr; duration, tempo/key/energy, beat grid, timed lyrics, beat-snapped clips, card count. |
 | ⏸ **`SongTimelineReview`** | **Stop 1.** Timeline table, retiming, style preset + description. |
 | **`StoryboardPromptGenerator`** | Every card prompt, every motion prompt, the reference plan, the review sheet. |
 | **`StoryboardProjectSave`** | Writes the run folder, copies the song into it, stores the whole plan. |
@@ -588,12 +596,12 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | ⏸ **`StoryboardCardReview`** | **Stop 2.** Validates the deck against the required count. |
 | **`StoryboardCardLoader`** | Gathers a deck from disk (standalone Part 3). |
 | **`StageMemoryCleaner`** | Unloads models from VRAM between stages. |
-| **`LTXSegmentsRender`** | Renders LTX 2.5 segments in resumable batches and reports the live feed. |
-| **`MiniMaxSegmentsRender`** | Renders MiniMax H3 segments with the same batching and resume behavior. Can render chosen clips as singing or reference clips. |
-| **`SegmentTable`** | Every segment in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. |
-| **`SegmentVideoSaver`** | Writes each clip to `<run>/clips/` under its segment number, plus the handoff frame the next segment starts from. |
-| **`VideoSegmentStitcher`** | Joins the clips, slices the song per segment, muxes the final cut. |
-| **`KeyframePairBatcher`** | *Utility.* Manual per-segment mode. |
+| **`LTXSegmentsRender`** | Renders LTX 2.5 clips in resumable batches and reports the live feed. |
+| **`MiniMaxSegmentsRender`** | Renders MiniMax H3 clips with the same batching and resume behavior. Can render chosen clips as singing or reference clips. |
+| **`SegmentTable`** | Every clip in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. |
+| **`SegmentVideoSaver`** | Writes each clip to `<run>/clips/` under its number, plus the handoff frame the next clip starts from. |
+| **`VideoSegmentStitcher`** | Joins the clips, slices the song per clip, muxes the final cut. |
+| **`KeyframePairBatcher`** | *Utility.* Manual per-clip mode. |
 | **`DynamicCardBatchPrompter`** | *Utility.* One card prompt per queue. |
 | **`StoryboardCardSelector`** | *Utility.* Inspect one card's prompt, lyrics and timing. |
 
@@ -608,9 +616,9 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | Node changes don't take effect | Restart ComfyUI. Python does not reload edited node modules. |
 | `No saved runs yet` | Run Part 1 first, or use the all-in-one workflow. |
 | Part 2's `run` dropdown doesn't list the run you just made | The list is built when the page loads. Press **`refresh run list`** on the Project Load node &mdash; it also refreshes itself whenever a queue finishes. `<< newest run >>` always resolves correctly regardless. |
-| Final video is shorter than the song | Some segments haven't rendered. The stitcher names them in its report. |
+| Final video is shorter than the song | Some clips haven't rendered. The stitcher names them in its report. |
 | Video cross-fades instead of moving | Raise `end_guide_strength` toward 1.0 only if you want a dissolve; to get *more motion* change the prompt, not this value. |
-| Segments **cut** instead of flowing into each other | `end_guide_strength` is too low. The official LTX 2.5 first/last-frame workflow pins **both** ends at **0.7**, and that is the default here. Below it, a clip drifts away from the card it should land on while the next clip starts exactly on that card &mdash; so every boundary jumps. Note a small residual remains regardless: the stitcher trims each clip to its segment length, which drops the last frame or two. |
+| Clips **cut** instead of flowing into each other | `end_guide_strength` is too low. The official LTX 2.5 first/last-frame workflow pins **both** ends at **0.7**, and that is the default here. Below it, a clip drifts away from the card it should land on while the next clip starts exactly on that card &mdash; so every boundary jumps. Note a small residual remains regardless: the stitcher trims each clip to its part of the song, which drops the last frame or two. |
 | Prompts don't match the song | Leave `subject` / `setting` empty so they're derived; check the review sheet, which prints `derived from the lyrics` or `typed by you`. |
 | `ffprobe was not found` | Install ffmpeg and put it on PATH, or feed the song through a `Load Audio` node instead of a path. |
 | No music-based styling, 0 BPM | `librosa` is missing &mdash; `pip install librosa`. |
@@ -641,7 +649,7 @@ ComfyUI-Music-to-Video/
 ├── install.bat                 Windows installer (portable-ComfyUI aware)
 ├── install.sh                  Linux / macOS installer
 ├── llm_server.py                prompt writing through Unsloth Studio, Ollama...
-├── web/js/                      model picker; status, review, and segment-progress panels
+├── web/js/                      model picker; status, review, and clip-progress panels
 ├── tools/
 │   ├── check_workflows.py      widget-slot guard - run after any INPUT_TYPES change
 │   └── audit.py                85 structural checks (render wiring, guides, seamless
@@ -672,7 +680,7 @@ python tools/audit.py             # 85 structural checks, exit code gates a rele
 
 `audit.py` covers node registration, the LTX and MiniMax expansions (first/last frame
 flow, both guides at 0.7, one-pass text encoding, seamless chaining, render order,
-resume), the segment board against a real run, and the prompt engine (approach
+resume), the clip board against a real run, and the prompt engine (approach
 distinctness, abstract-as-art, music-driven visuals, no hardcoded personas). Run both
 after any change to a node's inputs.
 

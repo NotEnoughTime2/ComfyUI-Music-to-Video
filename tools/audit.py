@@ -47,6 +47,19 @@ for name, cls in cm.items():
     fn = getattr(cls, "FUNCTION", "")
     check(name + " RETURN/FUNCTION", hasattr(cls, "RETURN_TYPES") and callable(getattr(cls, fn, None)))
 
+# The boxes say "clip" on screen while saved workflows keep the "segment" names.
+labels = json.load(open(os.path.join(PACK, "locales", "en", "nodeDefs.json"), encoding="utf-8"))
+unlabelled = []
+for name, cls in cm.items():
+    it, own = cls.INPUT_TYPES(), labels.get(name, {})
+    boxes = [k for part in ("required", "optional") for k in it.get(part, {})]
+    outs = getattr(cls, "RETURN_NAMES", ())
+    unlabelled += [name + "." + k for k in boxes
+                   if ("segment" in k.lower()) != (k in own.get("inputs", {}))]
+    unlabelled += [name + "." + k for i, k in enumerate(outs)
+                   if ("segment" in k.lower()) != (str(i) in own.get("outputs", {}))]
+check("every segment-named box is shown as clip", not unlabelled, unlabelled)
+
 # ---- 2. LTX expansion ------------------------------------------------------
 LTX = cm["LTXSegmentsRender"]()
 N = 5
