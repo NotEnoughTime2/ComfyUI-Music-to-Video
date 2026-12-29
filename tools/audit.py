@@ -573,6 +573,11 @@ for said, meant in (("The camera cranes downward with small amplitude at slow sp
                     ("The camera retreats slowly to keep him", "pulls out slowly to keep him"),
                     ("The camera slowly pulls back, revealing him", "slowly pulls out, revealing"),
                     ("The camera tilts slightly upward, tracking", "tilts up slightly, tracking"),
+                    ("The camera trucks in quickly with large amplitude",
+                     "pushes in quickly with large amplitude"),
+                    ("The camera orbits left around her", "arcs left around her"),
+                    ("The camera arcs right slowly with small amplitude",
+                     "arcs right slowly with small amplitude"),
                     ("The camera moves in a slow arc", "moves in a slow arc"),
                     ("He pulls back from the camera", "He pulls back from the camera")):
     check("guide terms: %r" % said, meant in h3.use_guide_terms(said), h3.use_guide_terms(said))

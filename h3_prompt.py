@@ -31,7 +31,7 @@ pans left / pans right: the camera stays in place and pivots horizontally
 trucks left / trucks right: the camera moves sideways
 tilts up / tilts down: the camera stays in place and pivots vertically
 pedestals up / pedestals down: the whole camera moves up / down
-moves in an arc shot: the camera curves around the subject
+arcs left / arcs right: the camera moves in a curve around the subject
 follows in a tracking shot: the camera follows a moving subject
 holds a static shot: nothing about the camera moves
 shakes slightly / shakes strongly: slight / strong camera shake
@@ -41,7 +41,7 @@ rolls clockwise / rolls counterclockwise: the camera turns around the lens axis"
 _CAMERA_RE = re.compile(
     r"\b(zoom(s|ing)? (in|out)|push(es|ing)? in|pull(s|ing)? out|"
     r"pan(s|ning)? (left|right)|truck(s|ing)? (left|right)|tilt(s|ing)? (up|down)|"
-    r"pedestal(s|ing)? (up|down)|arc shot|orbit(s|ing)?|tracking shot|static shot|"
+    r"pedestal(s|ing)? (up|down)|arc shot|(arc|orbit)(s|ing)?|tracking shot|static shot|"
     r"shak(es|ing) (slightly|strongly)|pov|roll(s|ing)? (clockwise|counterclockwise))\b", re.I)
 
 _LANDING = ("By the end of the shot the pose, spacing and composition settle into those "
@@ -54,11 +54,12 @@ _SYNONYMS = [(re.compile(r"\b(camera" + _ADVERB + r"\s+)" + verb, re.I), r"\1" +
              for verb, term in (
     (r"(?:cranes|lowers|sinks|pushes)" + _ADVERB + r"\s+down(?:wards?)?\b", r"pedestals down\3"),
     (r"(?:cranes|rises|lifts)" + _ADVERB + r"\s+up(?:wards?)?\b", r"pedestals up\3"),
-    (r"(?:pushes|moves|glides|dollies|cranes)" + _ADVERB + r"\s+(?:forwards?|in)\b(?! an?\b)",
+    (r"(?:pushes|moves|glides|dollies|cranes|trucks)" + _ADVERB + r"\s+(?:forwards?|in)\b(?! an?\b)",
      r"pushes in\3"),
-    (r"(?:pulls|moves|glides|dollies|cranes)" + _ADVERB + r"\s+(?:back(?:wards?)?|out)\b",
+    (r"(?:pulls|moves|glides|dollies|cranes|trucks)" + _ADVERB + r"\s+(?:back(?:wards?)?|out)\b",
      r"pulls out\3"),
     (r"retreats\b", "pulls out"),
+    (r"orbits" + _ADVERB + r"\s+(left|right)\b", r"arcs \4\3"),
     (r"tilts" + _ADVERB + r"\s+up(?:wards?)?\b", r"tilts up\3"),
     (r"tilts" + _ADVERB + r"\s+down(?:wards?)?\b", r"tilts down\3"),
 )]
@@ -221,9 +222,9 @@ def describe_music(music, energy=None):
 # The rule tables' version of a motion prompt.
 
 # When the framing barely changes between the two cards, the camera is free.
-_LEVEL_MOVES = ("trucks right", "moves in an arc shot around {subject}", "trucks left",
+_LEVEL_MOVES = ("trucks right", "arcs left around {subject}", "trucks left",
                 "holds a static shot on {subject}", "follows {subject} in a tracking shot",
-                "pans right", "pedestals up", "pans left")
+                "arcs right around {subject}", "pedestals up", "pans left")
 # Without anyone in frame there is nobody to circle or follow.
 _EMPTY_MOVES = ("trucks right", "pedestals up", "pans left", "holds a static shot",
                 "trucks left", "tilts up", "pans right", "pedestals down")
