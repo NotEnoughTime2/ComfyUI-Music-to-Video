@@ -61,7 +61,7 @@
       "type": "AudioLyricsSegmenter",
       "pos": [
         610,
-        1320
+        1120
       ],
       "size": [
         400,
@@ -422,7 +422,7 @@
       "type": "MusicVideoStatus",
       "pos": [
         610,
-        1830
+        1630
       ],
       "size": [
         400,
@@ -1532,7 +1532,7 @@
       "type": "StageMemoryCleaner",
       "pos": [
         610,
-        1700
+        1500
       ],
       "size": [
         400,
