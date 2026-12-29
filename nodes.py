@@ -62,7 +62,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import resume_cache
+from . import h3_prompt, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -2654,6 +2654,21 @@ FRAMING_SAME = "same framing"
 FRAMING_SONG = "follow the song"
 FRAMING_CHOICES = [FRAMING_VARY, FRAMING_SAME, FRAMING_SONG]
 
+# Which video model the motion prompts are written for.
+VIDEO_MODEL_AUTO = "auto (from this workflow)"
+VIDEO_MODEL_LTX = "LTX 2.5"
+VIDEO_MODEL_H3 = "MiniMax H3"
+VIDEO_MODELS = [VIDEO_MODEL_AUTO, VIDEO_MODEL_LTX, VIDEO_MODEL_H3]
+
+
+def _writes_for_h3(video_model, workflow):
+    """'auto' means H3 when the queued workflow renders with H3 and not with LTX."""
+    if video_model != VIDEO_MODEL_AUTO:
+        return video_model == VIDEO_MODEL_H3
+    types = {node.get("class_type") for node in (workflow or {}).values()
+             if isinstance(node, dict)}
+    return "MiniMaxSegmentsRender" in types and "LTXSegmentsRender" not in types
+
 
 def _framing_mode(value):
     """The node's framing choice as True (vary), False (same) or "song".
@@ -2771,7 +2786,17 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                "override its own ideas. Changing them writes a new set of "
                                "prompts. The rule tables ignore this box.",
                 }),
-            }
+                "video_model": (VIDEO_MODELS, {
+                    "default": VIDEO_MODEL_AUTO,
+                    "tooltip": "Which model the motion prompts are for. MiniMax H3 gets "
+                               "MiniMax's own prompt format and camera terms, written in an "
+                               "extra pass that sees both cards of every clip. Auto looks at "
+                               "which render node this workflow has; without one it writes "
+                               "for LTX, so choose MiniMax H3 yourself in a Part 1 workflow. "
+                               "The cards stay the same either way.",
+                }),
+            },
+            "hidden": {"workflow_prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "INT")
@@ -2795,8 +2820,10 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          subject_mode=SUBJECT_MODES[0], force_rerun=False,
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
                          llm_seed=0, llm_temperature=0.85,
-                         llm_server=DEFAULT_LLM_SERVER, llm_instructions=""):
+                         llm_server=DEFAULT_LLM_SERVER, llm_instructions="",
+                         video_model=VIDEO_MODEL_AUTO, workflow_prompt=None):
         data = json.loads(storyboard_data)
+        for_h3 = _writes_for_h3(video_model, workflow_prompt)
         vary_shots = _framing_mode(vary_shots)
         follow_song = vary_shots == "song"
 
@@ -2837,6 +2864,33 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     **({"direction": direction} if direction else {}))
 
             cache_key = prompts_key()
+
+            def for_video_model(result, h3_motions=None):
+                """The saved set holds plain motion prompts. H3's are kept beside it,
+                so choosing H3 for cards that already exist does not redo the cards."""
+                if not for_h3:
+                    return tuple(result)
+                h3_key = resume_cache.make_key("h3_motions", prompts=cache_key)
+                motions = h3_motions or (None if force_rerun else resume_cache.load_json(h3_key))
+                if not motions:
+                    from .llm_writer import rewrite_motions_for_h3
+                    _safe_print("[StoryboardPromptGenerator] Writing the motion prompts in "
+                                "MiniMax H3's format. The cards stay as they are.")
+                    try:
+                        motions = rewrite_motions_for_h3(
+                            storyboard_data, json.loads(result[0]), json.loads(result[1]),
+                            llm_model, seed=llm_seed, temperature=llm_temperature,
+                            server=llm_server if use_server else None, direction=direction,
+                            references=json.loads(result[2]).get("references"))
+                    except Exception as exc:
+                        if use_server:
+                            raise
+                        _safe_print(f"[StoryboardPromptGenerator] That failed ({exc}). The plain "
+                                    "motion prompts are used, put into H3's format as they are.")
+                        return tuple(result)
+                resume_cache.save_json(h3_key, motions)
+                return (result[0], json.dumps(motions, indent=2), *result[2:])
+
             kept = None if force_rerun else resume_cache.load_json(cache_key)
             if not kept and not force_rerun:
                 # Results saved before that was fixed. The approved one comes first:
@@ -2850,7 +2904,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
                             "timeline - using the saved result. Turn on 'RERUN this step' or "
                             "change llm_seed for a new reading.")
-                return {"ui": {"text": (kept[3],)}, "result": tuple(kept)}
+                return {"ui": {"text": (kept[3],)}, "result": for_video_model(kept)}
 
         segments = data.get("segments", [])
         card_count = data.get("card_count", len(segments) + 1)
@@ -2861,6 +2915,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         theme = _song_theme(segments)
         card_prompts = animation_prompts = references = ref_assignment = story = None
         writer_used = "rule tables"
+        h3_motions = None
 
         # The local model reads the song and decides WHO, WHERE and every shot
         # in one go - subject, setting and references included, because they
@@ -2873,7 +2928,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     temperature=llm_temperature, approach=prompt_approach,
                     server=llm_server if use_server else None,
                     direction=direction, no_people=_wants_no_people(llm_subject_mode),
-                    follow_song=follow_song)
+                    follow_song=follow_song, h3=for_h3)
+                h3_motions = reading.get("h3_motions")
                 references, ref_assignment = plan["references"], plan["assignment"]
                 subject_source, setting_source = (
                     f"typed by you, written out by {llm_model}" if (typed or "").strip()
@@ -2956,6 +3012,15 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             animation_prompts = []
             for seg in segments:
                 idx = seg["segment_index"]
+                if for_h3:
+                    shots = song_shots or [_shot_recipe_smart(i if vary_shots else 0, music)["shot"]
+                                           for i in (idx, idx + 1)]
+                    pair = shots[idx:idx + 2] if song_shots else shots
+                    animation_prompts.append(_build_h3_motion_prompt(
+                        idx, seg, subject, setting, motion_style, video_style, pair[0], pair[-1],
+                        approach=prompt_approach, theme=theme, music=music,
+                        subject_mode=subject_mode))
+                    continue
                 shot = song_shots[idx] if song_shots else None
                 next_shot = (song_shots[min(idx + 1, card_count - 1)] if song_shots
                              else _shot_recipe_smart(idx + 1, music=music)["shot"])
@@ -3031,6 +3096,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                   json.dumps(reference_plan, indent=2), sheet, card_count)
         if writer_used.startswith("local LLM"):     # never keep the fallback
             resume_cache.save_json(cache_key, result)
+            result = for_video_model(result, h3_motions)
         return {"ui": {"text": (sheet,)}, "result": result}
 
 
@@ -3910,6 +3976,71 @@ def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
         f"morphing or warping between frames. {subject_continuity}")
     return " ".join(p for p in parts if p)
 
+
+
+def _build_h3_motion_prompt(idx, seg, who, setting, motion_style, video_style, shot_a, shot_b,
+                            approach=PROMPT_APPROACHES[0], theme=None, music=None,
+                            subject_mode=SUBJECT_MODES[0]):
+    """The rule tables' motion prompt in MiniMax H3's own format, see h3_prompt.py."""
+    theme = theme or {"mood": "", "imagery": []}
+    abstract = approach.startswith("Abstract")
+    no_people = who == "no_people" or subject_mode.startswith("No People")
+    beat = seg.get("_story") or {}
+    where = beat.get("location_desc") or (setting or "").strip() or "the scene"
+    subject = h3_prompt.subject_phrase(who)
+    # "Tracking shot" is a camera move in MiniMax's terms, not a framing.
+    shot_a, shot_b = (s.replace("tracking shot from the side", "medium wide side view")
+                      for s in (shot_a, shot_b))
+    energy = seg.get("local_energy")
+    imagery, mood = _lyric_imagery(seg.get("lyrics", ""))
+    opener = h3_prompt.style_opener(video_style)
+    begins = "begins in the position and framing established by Picture 1"
+    camera = h3_prompt.camera_move(_shot_tightness(shot_a), _shot_tightness(shot_b), idx, music,
+                                   energy, "" if abstract or no_people else subject)
+
+    if abstract:
+        a_mood = _TONE_TO_MOOD.get((music or {}).get("emotional_tone", ""), "") or mood
+        colour, _form, motion = ABSTRACT_MOODS.get(a_mood, ABSTRACT_MOODS[""])
+        name, forms, _texture = theme.get("art_movement") or _CUBISM
+        parts = [f"Animated abstract painting in the style of {name}, a composition that "
+                 f"{begins}: {forms}. No people and no recognisable place.",
+                 f"{camera}.",
+                 f"The painted forms shift, grow and overlap: {motion}.",
+                 f"The colour moves through {colour}."]
+        ending = "The forms, colours and spacing"
+    else:
+        action = _music_driven_motion(music, idx, who, setting, subject_mode)
+        if beat.get("action") and not no_people:
+            action = beat["action"]
+        if no_people:
+            parts = [f"{opener}, {_an(shot_a)} {begins}: {where}, with no people in frame.",
+                     f"{camera} as {action}."]
+            ending = "The scene and the camera"
+        else:
+            parts = [f"{opener}, {_an(shot_a)} {begins}: {(who or '').strip() or 'the central figure'} "
+                     f"in {where}.",
+                     f"{camera}.",
+                     # Story beats are written as "pausing at ...", the others as "walks ...".
+                     f"{subject[0].upper() + subject[1:]} {'is ' if action.split()[0].endswith('ing') else ''}{action}."]
+            ending = f"{subject[0].upper() + subject[1:]} and the camera"
+        if imagery:
+            parts.append("Moving in the shot: " + ", ".join(imagery) + ".")
+        recipe = _shot_recipe_smart(idx, music=music)
+        light = f"{beat['light']}, {recipe['light']}" if beat.get("light") else recipe["light"]
+        parts.append(f"The light is {light}, with {recipe['atmos']}.")
+        if video_style:
+            parts.append(f"The look stays the same throughout: {video_style}.")
+    extra = _video_style(motion_style)
+    if extra:
+        parts.append(extra + ".")
+    arrival = "" if abstract or shot_a == shot_b else f" in {_an(shot_b)}"
+    parts.append(f"{ending} gradually settle into the pose, spacing and composition established "
+                 f"by Picture 2{arrival} at the end of the shot.")
+
+    sound = ("Low ambient sound of the location continues throughout" if no_people or abstract else
+             "Low ambient sound of the location continues under soft footsteps, breathing and the "
+             "rustle of clothing")
+    return h3_prompt.build(" ".join(parts), sound + ".", h3_prompt.describe_music(music, energy))
 
 
 # ---------------------------------------------------------------------------
@@ -5765,10 +5896,10 @@ class SegmentNowRendering:
 #   LTX 2.5    - Gemma text encoder, guidance says a single detailed paragraph
 #                of ~100-200 words; past that the style boilerplate dilutes the
 #                motion instruction.
-#   MiniMax H3 - concise conditioning; short direct prompts follow best.
+# MiniMax H3 is not trimmed. MiniMax's guide asks for three named fields in a
+# fixed order, and a prompt cut to a length loses the last ones (h3_prompt.py).
 VIDEO_PROMPT_BUDGETS = {
     "LTX 2.5": 1000,      # chars, ~160 words
-    "MiniMax H3": 620,    # chars, ~100 words
 }
 
 
@@ -5852,7 +5983,7 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
         # run outside ComfyUI's output folder still reports progress correctly.
         clip = _view_ref(clip_path)
         text = prompts[i] if i < len(prompts) else ""
-        if text and budget:
+        if text and budget and not h3_prompt.is_h3_prompt(text):
             text = _fit_prompt(text, budget, keep_tail=2)
         rows.append({
             "i": i,
@@ -6618,6 +6749,10 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                              f"got {images.shape[0]}. Render the deck in Part 2 first.")
         deck = images.shape[0]
         wanted = segments[:max_segments]
+        prompts = [h3_prompt.finish(
+            prompts[i] if i < len(prompts) else "Smooth cinematic motion",
+            _minimax_frames(float(seg.get("duration", MIN_SEGMENT_SEC)), fps) / float(fps))
+            for i, seg in enumerate(wanted)]
 
         clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
         pending, already = self._split_segments(wanted, run_dir, resume)
@@ -6651,7 +6786,6 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         "total": len(wanted), "batch": 0, "done": len(already),
                         "remaining": 0,
                         "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
-                                            budget=VIDEO_PROMPT_BUDGETS["MiniMax H3"],
                                             frames_fn=_minimax_frames)}
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
                     "result": ("all segments already rendered", done, 0)}
@@ -6661,7 +6795,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         sigmas = graph.node("BasicScheduler", id="sig", model=model, scheduler=scheduler,
                             steps=steps, denoise=1.0)
 
-        plan_rows, chain, trimmed_count, first_banner = [], None, 0, None
+        plan_rows, chain, first_banner = [], None, None
         prev_handoff, prev_i = None, None
         # `i` is the segment's index in the SONG, not in this batch, so cards,
         # seeds and clip numbers do not shift when the song is split up.
@@ -6670,11 +6804,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             b = min(i + 1, deck - 1)
             duration = float(seg.get("duration", MIN_SEGMENT_SEC))
             frames = _minimax_frames(duration, fps)
-            prompt = prompts[i] if i < len(prompts) else "Smooth cinematic motion"
-            raw_len = len(prompt)
-            prompt = _fit_prompt(prompt, VIDEO_PROMPT_BUDGETS["MiniMax H3"], keep_tail=2)
-            if len(prompt) < raw_len:
-                trimmed_count += 1
+            prompt = prompts[i]
 
             # CONTINUITY. Same seamless chaining as the LTX renderer: the next
             # segment starts from the previous clip's REAL final frame (node
@@ -6794,10 +6924,6 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             + plan_rows
             + ["-" * 78,
                " Each clip is saved the moment it finishes."])
-        if trimmed_count:
-            plan += (f"\n {trimmed_count} motion prompt(s) were trimmed to MiniMax H3's budget "
-                     f"(~{VIDEO_PROMPT_BUDGETS['MiniMax H3']} chars), keeping camera,\n"
-                     f" action and the continuity clause; decorative style sentences were dropped.")
         if remaining_after:
             more = -(-remaining_after // per_queue)   # ceil
             plan += (f"\n {remaining_after} segment(s) still to render after this queue.\n"
@@ -6840,7 +6966,6 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                  "done": len(already), "remaining": remaining_after,
                  "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
                                      queued={i for i, _ in batch},
-                                     budget=VIDEO_PROMPT_BUDGETS["MiniMax H3"],
                                      frames_fn=_minimax_frames)}
 
         return {"ui": {"text": (plan,), "gap_board": (json.dumps(board),)},

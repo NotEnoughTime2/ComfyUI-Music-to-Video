@@ -1,0 +1,181 @@
+"""
+Video prompts for MiniMax H3, in the format MiniMax recommends.
+
+https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/references/base-en.txt
+
+This pack gives H3 a first and a last frame, which that guide calls FL2VA. Such a
+prompt is one line that ties the two pictures to the clip's length, then three
+named fields:
+
+    How the reference pictures align with the target video - ...
+
+    integrated_multimodal_description: [Shot 1] ...
+
+    overall_soundscape: ...
+
+    non_diegetic_music: ...
+
+The writers store the three fields. The render node adds the first line, because
+only it knows how long the clip really is once H3 has rounded the frame count.
+"""
+
+import re
+
+DESCRIPTION, SOUNDSCAPE, MUSIC = (
+    "integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:")
+
+# Section 4.3 of the guide, as the verbs it uses in sentences.
+CAMERA_GUIDE = """zooms in / zooms out: the focal length changes, the camera body stays
+pushes in / pulls out: the camera moves forward / backward
+pans left / pans right: the camera stays in place and pivots horizontally
+trucks left / trucks right: the camera moves sideways
+tilts up / tilts down: the camera stays in place and pivots vertically
+pedestals up / pedestals down: the whole camera moves up / down
+moves in an arc shot: the camera curves around the subject
+follows in a tracking shot: the camera follows a moving subject
+holds a static shot: nothing about the camera moves
+shakes slightly / shakes strongly: slight / strong camera shake
+shows the subject's POV: the subject's own point of view
+rolls clockwise / rolls counterclockwise: the camera turns around the lens axis"""
+
+_CAMERA_RE = re.compile(
+    r"\b(zoom(s|ing)? (in|out)|push(es|ing)? in|pull(s|ing)? out|"
+    r"pan(s|ning)? (left|right)|truck(s|ing)? (left|right)|tilt(s|ing)? (up|down)|"
+    r"pedestal(s|ing)? (up|down)|arc shot|orbit(s|ing)?|tracking shot|static shot|"
+    r"shak(es|ing) (slightly|strongly)|pov|roll(s|ing)? (clockwise|counterclockwise))\b", re.I)
+
+_LANDING = ("By the end of the shot the pose, spacing and composition settle into those "
+            "established by Picture 2.")
+
+
+def names_camera_move(text):
+    """True when the text uses one of the guide's camera terms."""
+    return bool(_CAMERA_RE.search(text or ""))
+
+
+def subject_phrase(who):
+    """
+    "a lone driver, eyes on the horizon" -> "the lone driver".
+
+    With a first and last frame, MiniMax's guide keeps calling a subject by a short
+    visible description. <Subject 1> tags belong to its reference-image mode, and
+    (S1) to someone who speaks or sings.
+    """
+    text = re.split(r",|\.|;| - |\b(?:with|wearing|in|on|at|who|moving|performing|carrying|holding)\b",
+                    _one_line(who), maxsplit=1)[0]
+    # Without an article it may be a name or a sentence, which "the" would break.
+    noun = re.match(r"(?:an?|the|one)\s+(\S.*)", text.strip(), flags=re.I)
+    return f"the {noun[1]}" if noun and len(noun[1].split()) <= 6 else "the subject"
+
+
+def is_h3_prompt(text):
+    return str(text or "").lstrip().startswith(DESCRIPTION)
+
+
+def _one_line(text):
+    return " ".join(str(text or "").split())
+
+
+def build(description, soundscape="", music=""):
+    """The three fields, from a description with or without its shot label."""
+    text = re.sub(r"^\W*(integrated_multimodal_description:)?\s*(\[Shot 1\])?\s*", "",
+                  _one_line(description), flags=re.I)
+    text = re.sub(r"<(Picture \d+)>", r"\1", text)      # the guide's spelling for two frames
+    if "Picture 2" not in text:
+        text = f"{text.rstrip()} {_LANDING}"
+    return (f"{DESCRIPTION} [Shot 1] {text}\n\n"
+            f"{SOUNDSCAPE} {_one_line(soundscape) or 'Low ambient sound of the location continues throughout.'}\n\n"
+            f"{MUSIC} {_one_line(music) or 'N/A'}")
+
+
+def finish(prompt, seconds):
+    """What H3 is sent. A prompt from an older run gets the fields here."""
+    prompt = str(prompt or "").strip()
+    if not is_h3_prompt(prompt):
+        prompt = build(prompt)
+    return ("How the reference pictures align with the target video \u2014 Picture 1 (from Shot 1) "
+            "aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns "
+            f"with the {float(seconds):.2f}-second mark of the target video.\n\n{prompt}")
+
+
+# --------------------------------------------------------------------------
+# non_diegetic_music: instruments, speed and loudness, never mood words.
+
+_INSTRUMENTS = {
+    "dark_electronic": "Synthesizer bass, sequenced arpeggios and electronic drums",
+    "driving_rock": "Distorted electric guitars, bass guitar and a full drum kit",
+    "upbeat_pop": "Bright synthesizers, plucked bass and a crisp pop drum beat",
+    "romantic_ballad": "Piano, sustained strings and light percussion",
+    "melancholic": "Sparse piano notes and sustained low strings",
+    "acoustic_intimate": "Fingerpicked acoustic guitar with light hand percussion",
+    "ambient_dreamy": "Sustained synthesizer pads with widely spaced soft tones",
+    "orchestral_classical": "Orchestral strings, woodwinds and brass",
+    "roots_americana": "Acoustic guitar, upright bass and brushed drums",
+}
+
+
+def describe_music(music, energy=None):
+    """The song in this clip, from the measured analysis."""
+    if not music:
+        return "N/A"
+    tempo = float(music.get("tempo") or 0)
+    text = _INSTRUMENTS.get(music.get("look"), "Guitar, bass, keyboards and drums")
+    if tempo:
+        pace = "slow" if tempo < 85 else "moderate" if tempo <= 115 else "fast"
+        text += f" at a {pace} tempo of about {tempo:.0f} BPM"
+    try:
+        level = float(energy)
+    except (TypeError, ValueError):
+        return text + "."
+    return text + (", played at full volume." if level >= 0.7 else
+                   ", played quietly." if level <= 0.35 else ", at a steady medium volume.")
+
+
+# --------------------------------------------------------------------------
+# The rule tables' version of a motion prompt.
+
+# When the framing barely changes between the two cards, the camera is free.
+_LEVEL_MOVES = ("trucks right", "moves in an arc shot around {subject}", "trucks left",
+                "holds a static shot on {subject}", "follows {subject} in a tracking shot",
+                "pans right", "pedestals up", "pans left")
+# Without anyone in frame there is nobody to circle or follow.
+_EMPTY_MOVES = ("trucks right", "pedestals up", "pans left", "holds a static shot",
+                "trucks left", "tilts up", "pans right", "pedestals down")
+
+_STYLE_OPENERS = (
+    ("clay", "Claymation"), ("anime", "2D-animated"), ("cel ", "2D-animated"),
+    ("3d render", "3D CG"), ("watercolour", "Watercolor"), ("watercolor", "Watercolor"),
+    ("pencil", "Animated pencil drawing"), ("oil painting", "Animated oil painting"),
+    ("rococo", "Animated rococo painting"), ("art nouveau", "2D-animated art nouveau"),
+    ("comic", "2D-animated comic book art"), ("abstract", "Abstract animation"),
+    ("film noir", "Live-action, black-and-white film noir"),
+    ("1970s", "Live-action, vintage film"),
+)
+
+
+def style_opener(style):
+    text = str(style or "").lower()
+    return next((name for key, name in _STYLE_OPENERS if key in text), "Live-action, cinematic")
+
+
+def camera_move(tight_a, tight_b, idx, music=None, energy=None, subject="the subject"):
+    """
+    The guide's motion type + amplitude + speed. The two cards decide the type:
+    H3 has to arrive on the second one, so a move that leads elsewhere ends in a
+    jump. `tight_a` / `tight_b` run from 0 (very wide) to 6 (extreme close-up).
+    """
+    change = tight_b - tight_a
+    if abs(change) >= 2:
+        move = "pushes in" if change > 0 else "pulls out"
+        amplitude = " with large amplitude" if abs(change) >= 4 else ""
+    else:
+        moves = _LEVEL_MOVES if subject else _EMPTY_MOVES
+        move = moves[(idx * 3) % len(moves)].format(subject=subject)
+        amplitude = " with small amplitude"
+    if "static" in move:
+        return f"The camera {move}"
+    tempo = float((music or {}).get("tempo") or 100)
+    level = 0.5 if energy in (None, "") else float(energy)
+    speed = (" at fast speed" if tempo > 115 and level >= 0.5 else
+             " at slow speed" if tempo < 85 or level <= 0.35 else "")
+    return f"The camera {move}{amplitude}{speed}"
