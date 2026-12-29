@@ -9,7 +9,7 @@
       "type": "MarkdownNote",
       "pos": [
         60,
-        40
+        440
       ],
       "size": [
         960,
@@ -34,8 +34,8 @@
       "id": 2,
       "type": "MarkdownNote",
       "pos": [
-        60,
-        640
+        1080,
+        440
       ],
       "size": [
         960,
@@ -223,7 +223,7 @@
       ],
       "size": [
         560,
-        420
+        450
       ],
       "flags": {},
       "order": 6,
@@ -256,8 +256,8 @@
         1120
       ],
       "size": [
-        480,
-        760
+        560,
+        780
       ],
       "flags": {},
       "order": 7,
@@ -342,8 +342,8 @@
         1960
       ],
       "size": [
-        480,
-        420
+        560,
+        450
       ],
       "flags": {},
       "order": 8,
@@ -372,7 +372,7 @@
       "id": 9,
       "type": "StoryboardProjectSave",
       "pos": [
-        1680,
+        1760,
         1120
       ],
       "size": [
@@ -460,7 +460,7 @@
       "type": "MusicVideoStatus",
       "pos": [
         60,
-        1700
+        1830
       ],
       "size": [
         400,
@@ -504,8 +504,8 @@
       "id": 14,
       "type": "ResolutionSelector",
       "pos": [
-        1680,
-        1520
+        2480,
+        1120
       ],
       "size": [
         300,
@@ -551,11 +551,11 @@
       "id": 11,
       "type": "UNETLoader",
       "pos": [
-        2200,
-        1120
+        2480,
+        1350
       ],
       "size": [
-        420,
+        440,
         130
       ],
       "flags": {},
@@ -587,11 +587,11 @@
       "id": 12,
       "type": "CLIPLoader",
       "pos": [
-        2200,
-        1290
+        2480,
+        1530
       ],
       "size": [
-        420,
+        440,
         140
       ],
       "flags": {},
@@ -624,11 +624,11 @@
       "id": 13,
       "type": "VAELoader",
       "pos": [
-        2200,
-        1470
+        2480,
+        1720
       ],
       "size": [
-        420,
+        440,
         100
       ],
       "flags": {},
@@ -659,8 +659,8 @@
       "id": 15,
       "type": "StoryboardReferencesRender",
       "pos": [
-        2200,
-        1620
+        2480,
+        1870
       ],
       "size": [
         440,
@@ -762,12 +762,12 @@
       "id": 16,
       "type": "PreviewImage",
       "pos": [
-        2700,
-        1620
+        2980,
+        1120
       ],
       "size": [
-        460,
-        480
+        590,
+        520
       ],
       "flags": {},
       "order": 16,
@@ -798,12 +798,12 @@
       "id": 17,
       "type": "StoryboardReferenceSaver",
       "pos": [
-        2700,
-        2140
+        2980,
+        1690
       ],
       "size": [
-        440,
-        300
+        590,
+        110
       ],
       "flags": {},
       "order": 17,
@@ -854,12 +854,12 @@
       "id": 18,
       "type": "StoryboardCardsRender",
       "pos": [
-        3200,
+        3630,
         1120
       ],
       "size": [
         460,
-        470
+        472
       ],
       "flags": {},
       "order": 18,
@@ -959,7 +959,7 @@
       "id": 19,
       "type": "PreviewImage",
       "pos": [
-        3700,
+        4150,
         1120
       ],
       "size": [
@@ -995,11 +995,11 @@
       "id": 20,
       "type": "StoryboardCardSaver",
       "pos": [
-        3200,
-        1640
+        3630,
+        1650
       ],
       "size": [
-        420,
+        460,
         260
       ],
       "flags": {},
@@ -1044,12 +1044,12 @@
       "id": 21,
       "type": "StoryboardCardReview",
       "pos": [
-        3200,
-        1960
+        3630,
+        1970
       ],
       "size": [
-        420,
-        380
+        460,
+        180
       ],
       "flags": {},
       "order": 21,
@@ -1095,11 +1095,11 @@
       "id": 22,
       "type": "StageMemoryCleaner",
       "pos": [
-        3700,
-        1800
+        4890,
+        1120
       ],
       "size": [
-        360,
+        420,
         140
       ],
       "flags": {},
@@ -1135,8 +1135,8 @@
       "id": 23,
       "type": "UNETLoader",
       "pos": [
-        4400,
-        1120
+        4890,
+        1310
       ],
       "size": [
         420,
@@ -1170,8 +1170,8 @@
       "id": 24,
       "type": "CLIPLoader",
       "pos": [
-        4400,
-        1430
+        4890,
+        1650
       ],
       "size": [
         420,
@@ -1206,8 +1206,8 @@
       "id": 25,
       "type": "VAELoader",
       "pos": [
-        4400,
-        1610
+        4890,
+        1840
       ],
       "size": [
         420,
@@ -1240,8 +1240,8 @@
       "id": 26,
       "type": "VAELoader",
       "pos": [
-        4400,
-        1750
+        4890,
+        1990
       ],
       "size": [
         420,
@@ -1274,12 +1274,12 @@
       "id": 27,
       "type": "MiniMaxSegmentsRender",
       "pos": [
-        4400,
-        1900
+        5370,
+        1120
       ],
       "size": [
         560,
-        720
+        480
       ],
       "flags": {},
       "order": 27,
@@ -1382,12 +1382,12 @@
       "id": 28,
       "type": "PreviewAny",
       "pos": [
-        5020,
-        1760
+        5990,
+        1690
       ],
       "size": [
         560,
-        420
+        720
       ],
       "flags": {},
       "order": 28,
@@ -1416,12 +1416,12 @@
       "id": 30,
       "type": "PreviewAny",
       "pos": [
-        5020,
-        2220
+        5370,
+        1650
       ],
       "size": [
         560,
-        300
+        760
       ],
       "flags": {},
       "order": 30,
@@ -1450,11 +1450,11 @@
       "id": 29,
       "type": "VideoSegmentStitcher",
       "pos": [
-        5020,
+        5990,
         1120
       ],
       "size": [
-        440,
+        560,
         520
       ],
       "flags": {},
@@ -1518,11 +1518,11 @@
       "id": 31,
       "type": "StageMemoryCleaner",
       "pos": [
-        500,
-        1580
+        60,
+        1700
       ],
       "size": [
-        340,
+        400,
         80
       ],
       "flags": {},
@@ -1556,12 +1556,12 @@
       "id": 32,
       "type": "PreviewAny",
       "pos": [
-        3700,
-        1120
+        4150,
+        1790
       ],
       "size": [
-        560,
-        520
+        620,
+        620
       ],
       "flags": {},
       "order": 32,
@@ -1590,12 +1590,12 @@
       "id": 33,
       "type": "PreviewAny",
       "pos": [
-        2700,
-        2180
+        2980,
+        1850
       ],
       "size": [
-        560,
-        520
+        590,
+        560
       ],
       "flags": {},
       "order": 33,
@@ -1624,12 +1624,12 @@
       "id": 34,
       "type": "SegmentTable",
       "pos": [
-        1680,
-        1540
+        1760,
+        1520
       ],
       "size": [
-        560,
-        460
+        600,
+        890
       ],
       "flags": {},
       "order": 10,
@@ -1681,8 +1681,8 @@
       "id": 35,
       "type": "LoraLoaderModelOnly",
       "pos": [
-        4400,
-        1280
+        4890,
+        1490
       ],
       "size": [
         420,
@@ -2200,8 +2200,8 @@
       "bounding": [
         40,
         1060,
-        2080,
-        1360
+        2340,
+        1380
       ],
       "color": "#3f789e",
       "font_size": 30,
@@ -2211,10 +2211,10 @@
       "id": 2,
       "title": "QUEUE 2 : references -> cards  (stops for approval)",
       "bounding": [
-        2160,
+        2460,
         1060,
-        2200,
-        1400
+        2330,
+        1380
       ],
       "color": "#3f9e5a",
       "font_size": 30,
@@ -2224,10 +2224,10 @@
       "id": 3,
       "title": "VIDEO BATCHES : cards -> MiniMax H3 video -> final cut",
       "bounding": [
-        4380,
+        4870,
         1060,
-        1240,
-        1620
+        1700,
+        1380
       ],
       "color": "#9e6b3f",
       "font_size": 30,
