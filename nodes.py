@@ -6608,6 +6608,166 @@ def _minimax_frames(duration, fps):
     return 5 + 17 * max(0, -(-(n - 5) // 17))
 
 
+# H3's ref2va model was trained on clips of 124 frames and up.
+REFERENCE_MIN_FRAMES = 124
+
+
+def _clip_numbers(text, total, field):
+    """'4, 7-9' or 'all' -> zero-based segment indexes."""
+    text = text.strip().lower()
+    if text == "all":
+        return list(range(total))
+    out = []
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*-\s*", "-", text)):
+        if not part:
+            continue
+        match = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not match:
+            raise ValueError(f"{field}: '{part}' is not a clip number. Write for example 4, 7-9.")
+        low, high = int(match[1]), int(match[2] or match[1])
+        if not 1 <= low <= high <= total:
+            raise ValueError(f"{field}: '{part}' is outside this song's clips, 1 to {total}.")
+        out += range(low - 1, high)
+    return out
+
+
+def _reference_choices(singing_clips, reference_clips, segments):
+    """
+    {segment index: {"words", "action"}} for the clips that render with ref2va.
+    No words means a clip that only uses the reference pictures.
+    """
+    total = len(segments)
+    chosen = {i: {"words": "", "action": ""}
+              for i in _clip_numbers(reference_clips or "", total, "reference_clips")}
+    singing = {}
+    for line in str(singing_clips or "").splitlines():
+        numbers, _, rest = line.partition(":")
+        words, _, action = rest.partition("|")
+        words = " ".join(words.split()).strip("\"\u201c\u201d ")
+        indexes = _clip_numbers(numbers, total, "singing_clips")
+        if words and len(indexes) != 1:
+            raise ValueError(f"singing_clips: '{line.strip()}' gives words to "
+                             f"{len(indexes)} clips. Give each clip its own line.")
+        for i in indexes:
+            old = singing.get(i, {"words": "", "action": ""})
+            singing[i] = {"words": words or old["words"],
+                          "action": " ".join(action.split()) or old["action"]}
+    silent = []
+    for i, choice in singing.items():
+        if not choice["words"]:
+            lyric = " ".join(str(segments[i].get("lyrics") or "").split())
+            if not lyric or lyric == INSTRUMENTAL:
+                silent.append(str(i + 1))
+            choice["words"] = lyric
+    if silent:
+        raise ValueError(f"singing_clips: the timeline has no words for clip {', '.join(silent)}. "
+                         f"Write them on a line of their own, e.g. {silent[0]}: the words sung, "
+                         "or move the clip to reference_clips.")
+    return {**chosen, **singing}
+
+
+def _same_model(pending, special):
+    """The clips at the front of `pending` that render with one and the same H3 model."""
+    out = []
+    for i, seg in pending:
+        if out and (i in special) != (out[0][0] in special):
+            break
+        out.append((i, seg))
+    return out
+
+
+def _queues_left(pending, per_queue, special):
+    count = 0
+    while pending:
+        pending = pending[len(_same_model(pending[:per_queue], special)):]
+        count += 1
+    return count
+
+
+def _load_picture(path):
+    from PIL import Image
+    with Image.open(path) as handle:
+        arr = np.asarray(handle.convert("RGB"), dtype=np.float32) / 255.0
+    return torch.from_numpy(arr)[None, ...]
+
+
+def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None):
+    """
+    [(kind, image)] for clip i: the singer, then the place. A connected picture wins
+    over the run's own reference sheet. The place is only used when one of the clip's
+    two cards is set there: a picture of another place would fight the start frame.
+    """
+    plan = data.get("reference_plan") or {}
+    kinds = {ref.get("id"): ref.get("kind") for ref in plan.get("references") or []}
+    assigned = plan.get("assignment") or {}
+    folder = os.path.join(run_dir, "references") if run_dir else ""
+
+    def from_run(ref_id, views):
+        name = _safe_name(ref_id, "") if ref_id else ""
+        for view in views if name and folder else ():
+            path = os.path.join(folder, f"{name}__{view}.png")
+            if os.path.isfile(path):
+                return _load_picture(path)
+        return None
+
+    singer = singer_image[:1] if singer_image is not None else from_run(
+        next((r for r, kind in kinds.items() if kind == "character"), None),
+        ("portrait", "three_quarter", "front"))
+    place = place_image[:1] if place_image is not None else from_run(
+        next((assigned.get(str(c)) for c in (i, i + 1)
+              if kinds.get(assigned.get(str(c))) == "scene"), None),
+        ("wide", "eye_level", "empty"))
+    return [(kind, image) for kind, image in (("singer", singer), ("place", place))
+            if image is not None]
+
+
+def _require_core_nodes(*names):
+    """Say which ComfyUI nodes are missing before an hour of rendering, not after."""
+    try:
+        from nodes import NODE_CLASS_MAPPINGS as core
+    except ImportError:
+        return
+    missing = [name for name in names if name not in core]
+    if missing:
+        raise ValueError("Singing and reference clips need a newer ComfyUI: it has no "
+                         + ", ".join(missing) + " node.")
+
+
+def _load_song(path, rate=48000):
+    """The whole song, decoded once, so every clip is cut from the same samples."""
+    if not path or not os.path.isfile(path):
+        raise ValueError(f"The song was not found at '{path}'. Singing clips are rendered to it: "
+                         "re-run Part 1 so it is stored with the run.")
+    try:
+        probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0",
+                                "-show_entries", "stream=channels", "-of", "csv=p=0", path],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # ffmpeg turns mono into quieter stereo, so a mono song is doubled here instead.
+        channels = 1 if probe.stdout.strip().rstrip(",") == "1" else 2
+        res = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:a:0",
+                              "-ac", str(channels), "-ar", str(rate), "-f", "f32le", "-"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise ValueError("ffmpeg or ffprobe was not found on PATH, so the song cannot be read.")
+    if res.returncode != 0 or not res.stdout:
+        raise ValueError(f"ffmpeg could not read '{path}': "
+                         + res.stderr.decode("utf-8", "replace")[-300:])
+    samples = np.frombuffer(res.stdout, dtype="<f4").reshape(-1, channels).T
+    samples = np.repeat(samples, 2, axis=0) if channels == 1 else samples.copy()
+    return {"waveform": torch.from_numpy(samples)[None], "sample_rate": rate}
+
+
+def _song_slice(song, start, seconds):
+    """`seconds` of the song from `start`, with silence where the song has ended."""
+    rate = song["sample_rate"]
+    first, count = int(round(start * rate)), int(round(seconds * rate))
+    part = song["waveform"][..., first:first + count]
+    if part.shape[-1] < count:
+        gap = torch.zeros(*part.shape[:-1], count - part.shape[-1], dtype=part.dtype)
+        part = torch.cat([part, gap], dim=-1)
+    return {"waveform": part, "sample_rate": rate}
+
+
 class MiniMaxSegmentsRender(ForceRerunMixin):
     """
     Renders the song's video segments with MiniMax H3, `segments_per_queue` at
@@ -6625,6 +6785,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     prompt -> BasicGuider -> SamplerCustomAdvanced -> decode video and audio off
     the same latent -> CreateVideo. Node for node this mirrors ComfyUI's own
     `video_minimax_h3_i2v` template.
+
+    Clips named in `singing_clips` or `reference_clips` take the ref2va model
+    instead: reference pictures and the start frame, no end card, and for singing
+    the song itself locked into the latent, which is what the lips follow. The two
+    models do not fit in memory together, so one queue only renders clips of one
+    kind and stops where the kind changes.
 
     There is deliberately no negative prompt: MiniMax H3 is guidance-free, the
     conditioning node emits only a positive, and BasicGuider takes no negative.
@@ -6701,6 +6867,33 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                "is also saved in the run's clips_untrimmed folder, as spare "
                                "footage for editing by hand. The final video never uses it.",
                 }),
+                "singing_clips": ("STRING", {
+                    "default": "", "multiline": True,
+                    "placeholder": "singing clips, e.g. 4, 7-9",
+                    "tooltip": "Clips where the singer sings on camera, by their number in the "
+                               "segment table: 4, 7-9. They render with ref_model, locked to "
+                               "their part of the song. The words come from the timeline. To "
+                               "correct them, give the clip its own line, and add what happens "
+                               "after a | if you like:\n"
+                               "7: Your children have their own front doors. | She lifts her "
+                               "eyes while the camera pushes in slowly.",
+                }),
+                "reference_clips": ("STRING", {
+                    "default": "",
+                    "placeholder": "reference clips, e.g. 5, 10-12",
+                    "tooltip": "Clips that also render with ref_model and the reference "
+                               "pictures, so the character and the place stay the same, but "
+                               "without singing. Same numbers as singing_clips.",
+                }),
+                "ref_model": ("MODEL", {"lazy": True, "tooltip":
+                    "MiniMax H3 ref2va transformer, for singing_clips and reference_clips. "
+                    "Only loaded when a queue renders such clips."}),
+                "singer_image": ("IMAGE", {"tooltip":
+                    "Picture of the singer for those clips. Not connected: the character "
+                    "from the run's references folder."}),
+                "place_image": ("IMAGE", {"tooltip":
+                    "Picture of the place, without people, for those clips. Not connected: "
+                    "the scene from the run's references folder that belongs to the clip."}),
             }
         }
 
@@ -6734,18 +6927,52 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
 
     def check_lazy_status(self, storyboard_data, run_dir, model=None, clip=None,
                           video_vae=None, audio_vae=None, max_segments=999, resume=True,
+                          singing_clips="", reference_clips="", ref_model="not connected",
                           **_):
-        """Load H3 only when there is a clip to render."""
+        """Load H3 only when there is a clip to render, and only the model it needs."""
         segments = json.loads(storyboard_data).get("segments", [])
         pending, _done = self._split_segments(segments[:max_segments], run_dir, resume)
-        return _missing_models(model=model, clip=clip, video_vae=video_vae,
-                               audio_vae=audio_vae) if pending else []
+        if not pending:
+            return []
+        special = _reference_choices(singing_clips, reference_clips, segments)
+        first = ({"ref_model": ref_model} if pending[0][0] in special else {"model": model})
+        return _missing_models(**first, clip=clip, video_vae=video_vae, audio_vae=audio_vae)
+
+    @staticmethod
+    def _reference_conditioning(graph, i, clip, video_vae, audio_vae, prompt, width, height,
+                                frames, pictures, first, sound):
+        """
+        The ref2va half of a clip: (positive, latent). Pictures go in the order the
+        prompt numbers them, the start frame last. AddGuide then pins that frame to
+        the clip's first one. `sound` is the song under this clip, or None.
+        """
+        refs = {f"ref_images.ref_image_{k}": image
+                for k, image in enumerate([*pictures, first.out(0)])}
+        if sound is not None:
+            refs["ref_audios.ref_audio_0"] = sound
+        cond = graph.node("MiniMaxH3ReferenceToVideo", id=f"cond{i}",
+                          clip=clip, vae=video_vae, audio_vae=audio_vae, prompt=prompt,
+                          width=width, height=height, length=frames,
+                          ref_image_size="match", **refs)
+        guide = graph.node("MiniMaxH3AddGuide", id=f"pin{i}", positive=cond.out(0),
+                           latent=cond.out(1), vae=video_vae, image=first.out(0), frame_idx=0)
+        latent = cond.out(1)
+        if sound is not None:
+            # A zero noise mask keeps the song as it is, so the picture forms around it.
+            encoded = graph.node("VAEEncodeAudio", id=f"song{i}", audio=sound, vae=audio_vae)
+            zero = graph.node("SolidMask", id=f"zero{i}", value=0.0, width=64, height=64)
+            locked = graph.node("SetLatentNoiseMask", id=f"lock{i}",
+                                samples=encoded.out(0), mask=zero.out(0))
+            latent = graph.node("LTXVConcatAVLatent", id=f"av{i}", video_latent=latent,
+                                audio_latent=locked.out(0)).out(0)
+        return guide.out(0), latent
 
     def render_segments(self, force_rerun, model, clip, video_vae, audio_vae, images,
                         animation_prompts, storyboard_data, run_dir, width, height, fps,
                         seed, steps, sampler_name, scheduler, max_segments=999,
                         segments_per_queue=0, resume=True, seamless_chain=True,
-                        save_untrimmed=True):
+                        save_untrimmed=True, singing_clips="", reference_clips="",
+                        ref_model=None, singer_image=None, place_image=None):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -6759,6 +6986,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                              f"got {images.shape[0]}. Render the deck in Part 2 first.")
         deck = images.shape[0]
         wanted = segments[:max_segments]
+        special = _reference_choices(singing_clips, reference_clips, segments)
+        raw_prompts = prompts
         prompts = [h3_prompt.finish(
             prompts[i] if i < len(prompts) else "Smooth cinematic motion",
             _minimax_frames(float(seg.get("duration", MIN_SEGMENT_SEC)), fps) / float(fps))
@@ -6777,7 +7006,32 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         f"{len(batch)} segment(s) in this single queue."
                         + ("" if _outputs_freed_early() else
                            " This can run out of memory on a long song."))
+            if len({i in special for i, _ in batch}) > 1:
+                raise ValueError(
+                    "Singing or reference clips use another H3 model than the rest, and a queue "
+                    "renders with one of them. Switch 'resume' back on; to redo clips, delete "
+                    "their clip_NNN.mp4 files.")
+        # Two H3 models do not fit in memory together: stop where the kind changes.
+        batch = _same_model(batch, special)
         remaining_after = len(pending) - len(batch)
+        by_reference = bool(batch) and batch[0][0] in special
+        song, pictures = None, {}
+        for i in sorted(special):
+            if i >= len(wanted):
+                continue
+            pictures[i] = _reference_pictures(data, run_dir, i, singer_image, place_image)
+            prompts[i] = h3_prompt.build_reference(
+                raw_prompts[i] if i < len(raw_prompts) else "Smooth cinematic motion",
+                [kind for kind, _image in pictures[i]], **special[i])
+        if by_reference:
+            if ref_model is None:
+                raise ValueError("singing_clips and reference_clips need the MiniMax H3 ref2va "
+                                 "model: connect its loader to 'ref_model'.")
+            _require_core_nodes("MiniMaxH3ReferenceToVideo", "MiniMaxH3AddGuide", "ColorTransfer",
+                                "SetLatentNoiseMask", "LTXVConcatAVLatent",
+                                "LTXVSeparateAVLatent", "VAEEncodeAudio", "SolidMask")
+            if any(special[i]["words"] for i, _ in batch):
+                song = _load_song(data.get("audio_path"))
 
         if not batch:
             done = "\n".join([
@@ -6801,8 +7055,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "result": ("all segments already rendered", done, 0)}
 
         graph = GraphBuilder()
-        sampler = graph.node("KSamplerSelect", id="samp", sampler_name=sampler_name)
-        sigmas = graph.node("BasicScheduler", id="sig", model=model, scheduler=scheduler,
+        used_model = ref_model if by_reference else model
+        # The ref2va recipe was tuned with euler, whatever the other clips use.
+        used_sampler = "euler" if by_reference else sampler_name
+        sampler = graph.node("KSamplerSelect", id="samp", sampler_name=used_sampler)
+        sigmas = graph.node("BasicScheduler", id="sig", model=used_model, scheduler=scheduler,
                             steps=steps, denoise=1.0)
 
         plan_rows, chain, first_banner = [], None, None
@@ -6814,6 +7071,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             b = min(i + 1, deck - 1)
             duration = float(seg.get("duration", MIN_SEGMENT_SEC))
             frames = _minimax_frames(duration, fps)
+            if by_reference:
+                frames = max(REFERENCE_MIN_FRAMES, frames)
+            singing = by_reference and bool(special[i]["words"])
             prompt = prompts[i]
 
             # CONTINUITY. Same seamless chaining as the LTX renderer: the next
@@ -6839,7 +7099,15 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                       f"(seamless chain, card {a} as reference)")
 
             # Exactly the frames this segment owns in the song reach the clip.
-            keep = min(_segment_frames(seg, fps)[1], frames - repeated)
+            song_first, owned = _segment_frames(seg, fps)
+            keep = min(owned, frames - repeated)
+            end_src = images[b:b + 1]
+            end_desc = f"card {b}"
+            if by_reference:
+                end_src = pictures[i][0][1] if pictures[i] else start_src
+                end_desc = ("free, guided by " + (" and ".join(k for k, _p in pictures[i])
+                            + " reference" if pictures[i] else "the prompt only")
+                            + (", locked to the song" if singing else ""))
 
             banner_text = (
                 "=" * 62 + "\n"
@@ -6848,13 +7116,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames, {keep} kept)\n"
                 f" First    : {start_desc}\n"
-                f" Last     : card {b}   seed {seed + i}\n"
-                f" Lyric    : {_wrap(str(seg.get('lyrics', '-')), 50, 12)}\n"
+                f" Last     : {end_desc}   seed {seed + i}\n"
+                f" Lyric    : {_wrap(special[i]['words'] if singing else str(seg.get('lyrics', '-')), 50, 12)}\n"
                 + "-" * 62 + "\n"
                 " MOTION PROMPT sent to MiniMax H3:\n"
                 + "\n".join("   " + ln for ln in _wrap(prompt, 56, 0).split("\n")) + "\n"
                 + "=" * 62)
-            banner_kwargs = dict(start_image=start_src, end_image=images[b:b + 1],
+            banner_kwargs = dict(start_image=start_src, end_image=end_src,
                                  info=banner_text,
                                  board=json.dumps({"kind": "now", "i": i}))
             if chain is not None:
@@ -6872,30 +7140,56 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             graph.node("PreviewImage", id=f"prevA{i}", images=first.out(0))
             graph.node("PreviewImage", id=f"prevB{i}", images=last.out(0))
 
-            # One node carries the prompt, both keyframes and the empty AV latent.
-            cond = graph.node("MiniMaxH3ImageToVideo", id=f"cond{i}",
-                              clip=clip, vae=video_vae, prompt=prompt,
-                              width=width, height=height, length=frames,
-                              first_frame=first.out(0), last_frame=last.out(0))
+            if by_reference:
+                positive, latent = self._reference_conditioning(
+                    graph, i, clip, video_vae, audio_vae, prompt, width, height, frames,
+                    [image for _kind, image in pictures[i]], first,
+                    _song_slice(song, (song_first - repeated) / fps, frames / fps + 1)
+                    if singing else None)
+            else:
+                # One node carries the prompt, both keyframes and the empty AV latent.
+                cond = graph.node("MiniMaxH3ImageToVideo", id=f"cond{i}",
+                                  clip=clip, vae=video_vae, prompt=prompt,
+                                  width=width, height=height, length=frames,
+                                  first_frame=first.out(0), last_frame=last.out(0))
+                positive, latent = cond.out(0), cond.out(1)
 
             noise = graph.node("RandomNoise", id=f"noise{i}", noise_seed=seed + i)
-            guider = graph.node("BasicGuider", id=f"guide{i}", model=model,
-                                conditioning=cond.out(0))
+            guider = graph.node("BasicGuider", id=f"guide{i}", model=used_model,
+                                conditioning=positive)
             sampled = graph.node("SamplerCustomAdvanced", id=f"ks{i}",
                                  noise=noise.out(0), guider=guider.out(0),
                                  sampler=sampler.out(0), sigmas=sigmas.out(0),
-                                 latent_image=cond.out(1))
+                                 latent_image=latent)
 
             # One joint latent decodes twice: picture through the video VAE,
-            # the model's own generated audio through the audio VAE.
-            frames_out = graph.node("VAEDecode", id=f"dec{i}",
-                                    samples=sampled.out(0), vae=video_vae)
+            # the model's own generated audio through the audio VAE. A singing clip
+            # keeps the song itself, which H3 was only given to follow.
+            picture = sampled.out(0)
+            if singing:
+                picture = graph.node("LTXVSeparateAVLatent", id=f"sep{i}",
+                                     av_latent=sampled.out(0)).out(0)
+            decoded = graph.node("VAEDecode", id=f"dec{i}",
+                                 samples=picture, vae=video_vae)
+            if by_reference and repeated:
+                # ref2va shifts brightness and sharpness a little at a join. Frame 1
+                # is the first one kept, and must match the frame before the cut.
+                decoded = graph.node("ColorTransfer", id=f"tone{i}", **{
+                    "image_target": decoded.out(0), "image_ref": first.out(0),
+                    "method": "reinhard_lab", "source_stats": "target_frame",
+                    "source_stats.target_index": 1, "strength": 1.0})
+            frames_out = decoded
             kept = graph.node("ImageFromBatch", id=f"cut{i}", image=frames_out.out(0),
                               batch_index=repeated, length=keep)
-            audio_out = graph.node("VAEDecodeAudio", id=f"adec{i}",
-                                   samples=sampled.out(0), vae=audio_vae)
+            if singing:
+                clip_sound = _song_slice(song, song_first / fps, keep / fps)
+                full_sound = _song_slice(song, (song_first - repeated) / fps, frames / fps)
+            else:
+                clip_sound = full_sound = graph.node(
+                    "VAEDecodeAudio", id=f"adec{i}",
+                    samples=sampled.out(0), vae=audio_vae).out(0)
             video = graph.node("CreateVideo", id=f"vid{i}",
-                               images=kept.out(0), audio=audio_out.out(0),
+                               images=kept.out(0), audio=clip_sound,
                                fps=float(fps))
 
             # The frame the NEXT segment starts from: the last one in the clip.
@@ -6907,11 +7201,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                 segment_index=seg.get("segment_index", i),
                                 storyboard_data=storyboard_data,
                                 # 0 when this queue renders everything that is left.
-                                per_queue=per_queue if remaining_after else 0,
+                                # Mixed songs have no fixed number either: see the plan.
+                                per_queue=per_queue if remaining_after and not special else 0,
                                 last_frame=handoff.out(0))
             if save_untrimmed:
                 full = graph.node("CreateVideo", id=f"full{i}",
-                                  images=frames_out.out(0), audio=audio_out.out(0),
+                                  images=frames_out.out(0), audio=full_sound,
                                   fps=float(fps))
                 saver_kwargs["untrimmed"] = full.out(0)
             if chain is not None:
@@ -6921,7 +7216,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             plan_rows.append(
                 f" seg {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames, {keep} kept  "
-                f"cards {a}->{b}  seed {seed + i}\n"
+                + (f"{'singing' if singing else 'reference'} clip  " if by_reference
+                   else f"cards {a}->{b}  ") + f"seed {seed + i}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
         bar = "=" * 78
@@ -6929,7 +7225,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             _json_source_rows(data, raw=storyboard_data,
                               title="SEGMENT RENDER (MiniMax H3) - the JSON this video is cut to")
             + [f" Deck: {deck} cards   Canvas: {width}x{height}@{fps}fps   "
-               f"{steps} steps, {sampler_name}/{scheduler}",
+               f"{steps} steps, {used_sampler}/{scheduler}",
                f" Clips -> {os.path.join(run_dir, 'clips')}",
                bar,
                f" RENDERING {len(batch)} SEGMENT(S) IN THIS QUEUE"
@@ -6940,10 +7236,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             + ["-" * 78,
                " Each clip is saved the moment it finishes."])
         if remaining_after:
-            more = -(-remaining_after // per_queue)   # ceil
+            more = _queues_left(pending[len(batch):], per_queue, special)
             plan += (f"\n {remaining_after} segment(s) still to render after this queue.\n"
                      f" Set the Queue batch count to {more} and queue once - finished clips "
                      f"are skipped.")
+            if len({i in special for i, _ in pending}) > 1:
+                plan += ("\n A queue renders either normal clips or singing/reference clips, "
+                         "because the two\n H3 models do not fit in memory together.")
         else:
             plan += "\n This queue finishes the song - the stitcher can build the final cut next."
         if len(segments) > len(wanted):
@@ -6959,7 +7258,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         for i, seg in batch:
             a = min(i, deck - 1)
             b = min(i + 1, deck - 1)
-            for frame in (images[a:a + 1], images[b:b + 1]):
+            for frame in (images[a:a + 1], images[b:b + 1])[:1 if by_reference else 2]:
                 if pair_preview is None and held is None:
                     held = frame
                 elif pair_preview is None:

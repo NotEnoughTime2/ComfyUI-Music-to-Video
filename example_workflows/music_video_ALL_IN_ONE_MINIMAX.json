@@ -1,8 +1,8 @@
 {
   "id": "88888888-8888-8888-8888-888888888888",
   "revision": 1,
-  "last_node_id": 35,
-  "last_link_id": 59,
+  "last_node_id": 37,
+  "last_link_id": 61,
   "nodes": [
     {
       "id": 1,
@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. With ComfyUI's `--cache-none`, the MiniMax H3 node renders every unfinished clip in one queue, so H3 loads once. Otherwise it renders 4 per queue, and you queue again until all clips are present. `segments_per_queue` sets your own number (0 = automatic). Each clip is saved immediately, so you can stop at any time; completed clips are skipped next time. MiniMax uses the 8-step Turbo LoRA with `res_multistep`/`simple` and has no negative prompt. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
+        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nLoad your audio file, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. With ComfyUI's `--cache-none`, the MiniMax H3 node renders every unfinished clip in one queue, so H3 loads once. Otherwise it renders 4 per queue, and you queue again until all clips are present. `segments_per_queue` sets your own number (0 = automatic). Each clip is saved immediately, so you can stop at any time; completed clips are skipped next time. MiniMax uses the 8-step Turbo LoRA with `res_multistep`/`simple` and has no negative prompt. To render without it, bypass the **H3 Turbo LoRA** node and set `steps` back to 20. The LoRA was trained at 544p; for its intended size set **megapixels** to about 0.5.\n\n**Singing clips:** put clip numbers from the segment table in `singing_clips` (e.g. `4, 7-9`). Those clips use the ref2va model and follow the song. `reference_clips` does the same without singing. A queue renders one kind of clip, so set the Queue batch count to the number the plan shows.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every segment exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
       ],
       "title": "READ ME - two stops, then video batches",
       "color": "#432",
@@ -1280,7 +1280,7 @@
       ],
       "size": [
         560,
-        480
+        780
       ],
       "flags": {},
       "order": 27,
@@ -1335,6 +1335,24 @@
           "name": "height",
           "type": "INT",
           "link": 45
+        },
+        {
+          "name": "ref_model",
+          "type": "MODEL",
+          "link": 61,
+          "shape": 7
+        },
+        {
+          "name": "singer_image",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
+        },
+        {
+          "name": "place_image",
+          "type": "IMAGE",
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -1374,7 +1392,9 @@
         0,
         true,
         true,
-        true
+        true,
+        "",
+        ""
       ],
       "title": "RENDER SEGMENTS (MiniMax H3, resumable)",
       "color": "#432",
@@ -1419,11 +1439,11 @@
       "type": "PreviewAny",
       "pos": [
         5370,
-        1650
+        1950
       ],
       "size": [
         560,
-        760
+        460
       ],
       "flags": {},
       "order": 30,
@@ -1719,6 +1739,82 @@
         1.0
       ],
       "title": "H3 Turbo LoRA (8 steps)"
+    },
+    {
+      "id": 36,
+      "type": "UNETLoader",
+      "pos": [
+        4890,
+        2130
+      ],
+      "size": [
+        420,
+        130
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            60
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_ref2va_pruned_bf16.safetensors",
+        "default"
+      ],
+      "title": "ref2va transformer  (singing + reference clips)"
+    },
+    {
+      "id": 37,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        4890,
+        2310
+      ],
+      "size": [
+        420,
+        110
+      ],
+      "flags": {},
+      "order": 23,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 60
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            61
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        1.0
+      ],
+      "title": "ref2va Turbo LoRA (8 steps)"
     }
   ],
   "links": [
@@ -2192,6 +2288,22 @@
       0,
       27,
       0,
+      "MODEL"
+    ],
+    [
+      60,
+      36,
+      0,
+      37,
+      0,
+      "MODEL"
+    ],
+    [
+      61,
+      37,
+      0,
+      27,
+      10,
       "MODEL"
     ]
   ],
