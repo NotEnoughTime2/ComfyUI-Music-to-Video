@@ -1,0 +1,164 @@
+{
+  "id": "44444444-4444-4444-8444-111111111111",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MarkdownNote",
+      "pos": [
+        60,
+        40
+      ],
+      "size": [
+        860,
+        620
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "widgets_values": [
+        "# MERGE THE H3 TURBO LoRA - run once\n\nThis saves MiniMax H3 with the 8-step Turbo LoRA already inside it, as a new model file of about 40 GB.\n\n**Why:** with `--highvram`, ComfyUI keeps an unmodified copy of H3 on the GPU next to the version with the LoRA. That second copy is about 38 GB. When it fills the GPU, parts of H3 are moved out and back for every clip. The merged file needs no LoRA, so there is no second copy.\n\n### Merge\n1. Wait until no render is running, and close other programs that use a lot of memory. Saving needs about 40 GB of memory for a while, so Windows may use the page file.\n2. Check that both names below match your files, then queue once.\n3. The file is saved as `output/diffusion_models/minimax_h3_fl2va_pruned_turbo8_bf16_00001_.safetensors`. ComfyUI also looks for models in that folder. You can move the file to your own models folder.\n\n### Use it\n1. Press **R** in ComfyUI to refresh the model lists.\n2. In your MiniMax video workflow, pick the merged file in **MiniMax H3 transformer**.\n3. Bypass the **H3 Turbo LoRA** node (select it, Ctrl+B). Otherwise the LoRA is applied twice.\n4. Keep `steps` at 8.\n\nTo go back, pick the original H3 file and turn the LoRA node on again. The original files are not changed."
+      ],
+      "title": "READ ME",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 2,
+      "type": "UNETLoader",
+      "pos": [
+        60,
+        720
+      ],
+      "size": [
+        420,
+        130
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_fl2va_pruned_bf16.safetensors",
+        "default"
+      ],
+      "title": "MiniMax H3 transformer"
+    },
+    {
+      "id": 3,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        540,
+        720
+      ],
+      "size": [
+        420,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+        1.0
+      ],
+      "title": "H3 Turbo LoRA (8 steps)"
+    },
+    {
+      "id": 4,
+      "type": "ModelSave",
+      "pos": [
+        1020,
+        720
+      ],
+      "size": [
+        460,
+        100
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 2
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "ModelSave"
+      },
+      "widgets_values": [
+        "diffusion_models/minimax_h3_fl2va_pruned_turbo8_bf16"
+      ],
+      "title": "Save merged H3 (about 40 GB)"
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      3,
+      0,
+      4,
+      0,
+      "MODEL"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
