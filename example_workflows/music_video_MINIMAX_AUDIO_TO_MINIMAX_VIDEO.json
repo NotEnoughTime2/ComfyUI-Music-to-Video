@@ -1336,7 +1336,9 @@
         0,
         true,
         true,
-        true
+        true,
+        "",
+        ""
       ],
       "title": "RENDER SEGMENTS (MiniMax H3, resumable)",
       "color": "#432",

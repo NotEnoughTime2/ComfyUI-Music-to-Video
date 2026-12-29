@@ -227,6 +227,116 @@ for chained in (True, False):
               for i in range(len(song))))
 
 
+# ---- 4c. singing and reference clips (ref2va) --------------------------------
+def raises(fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
+if shutil.which("ffmpeg"):
+    from PIL import Image
+    rrun = tempfile.mkdtemp(prefix="audit_ref_")
+    os.makedirs(os.path.join(rrun, "references"))
+    os.makedirs(os.path.join(rrun, "clips"))
+    for name in ("hero__portrait", "bar__wide", "road__wide"):
+        Image.new("RGB", (32, 32)).save(os.path.join(rrun, "references", name + ".png"))
+    wav = os.path.join(rrun, "song.wav")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "aevalsrc=t/100:s=48000:d=29.7", "-c:a", "pcm_f32le", wav], check=True)
+    five = [dict(seg, lyrics="line %d" % i) for i, seg in enumerate(song[:5])]
+    five[3]["lyrics"] = n.INSTRUMENTAL
+    rdata = json.dumps({"segments": five, "audio_path": wav, "reference_plan": {
+        "references": [{"id": "hero", "kind": "character"}, {"id": "bar", "kind": "scene"},
+                       {"id": "road", "kind": "scene"}],
+        "assignment": {"0": "road", "1": "hero", "2": "bar", "3": "hero", "4": "hero", "5": "hero"}}})
+    stored = pack.h3_prompt.build("A shot begins on Picture 1. The subject turns. The camera "
+                                  "pushes in until it reaches Picture 2.", "Rain.")
+
+    def queue(singing="2", refs="3", **kw):
+        out = MM.render_segments(False, "FL", "C", "V", "A", torch.zeros((6, 32, 32, 3)),
+                                 json.dumps([stored] * 5), rdata, rrun, 768, 512, 24, 5, 8,
+                                 "res_multistep", "simple", segments_per_queue=99,
+                                 singing_clips=singing, reference_clips=refs,
+                                 **{"ref_model": "REF", **kw})
+        nodes_ = {k.split(".")[-1]: v for k, v in (out.get("expand") or {}).items()}
+        return nodes_, out["result"][1]
+
+    def finish(*done):
+        for i in done:
+            open(os.path.join(rrun, "clips", "clip_%03d.mp4" % i), "wb").write(b"x")
+            Image.new("RGB", (32, 32)).save(os.path.join(rrun, "clips", "handoff_%03d.png" % i))
+
+    def lazy(**kw):
+        return MM.check_lazy_status(rdata, rrun, singing_clips="2", reference_clips="3", **kw)
+
+    saved = lambda q: sorted(int(k[4:]) for k in q if re.fullmatch(r"save\d+", k))
+    q1, plan1 = queue()
+    check("a queue stops where the H3 model changes", saved(q1) == [0], saved(q1))
+    check("the plan counts the queues left", "batch count to 2 " in plan1, plan1[-400:])
+    check("normal clips load only the normal model",
+          lazy(ref_model=None) == ["model", "clip", "video_vae", "audio_vae"])
+    finish(0)
+    check("ref2va clips load only the ref2va model",
+          lazy(ref_model=None) == ["ref_model", "clip", "video_vae", "audio_vae"])
+    check("a missing ref2va model is named", "connect" in raises(queue, ref_model=None))
+    q2, _ = queue()
+    check("neighbouring ref2va clips share a queue", saved(q2) == [1, 2], saved(q2))
+    check("ref2va clips use the ref2va model",
+          all(q2["guide%d" % i]["inputs"]["model"] == "REF" for i in (1, 2))
+          and q2["sig"]["inputs"]["model"] == "REF")
+    for i, seg in ((1, five[1]), (2, five[2])):
+        first_, count_ = n._segment_frames(seg, 24)
+        c_ = q2["cut%d" % i]["inputs"]
+        length_ = q2["cond%d" % i]["inputs"]["length"]
+        check("ref2va clip %d fills its part of the song" % i,
+              c_["batch_index"] == 1 and c_["length"] == count_ and length_ >= 124
+              and (length_ - 5) % 17 == 0 and 1 + count_ <= length_)
+        check("ref2va clip %d is colour matched at the join" % i,
+              c_["image"][0].endswith("tone%d" % i)
+              and q2["tone%d" % i]["inputs"]["image_ref"][0].endswith("sA%d" % i))
+    # The test song's samples ARE its time, so a slice shows where it was cut.
+    first_, count_ = n._segment_frames(five[1], 24)
+    for label, got, start_, secs_ in (
+            ("H3 hears", q2["song1"]["inputs"]["audio"], (first_ - 1) / 24,
+             q2["cond1"]["inputs"]["length"] / 24 + 1),
+            ("the clip keeps", q2["vid1"]["inputs"]["audio"], first_ / 24, count_ / 24)):
+        wave_ = got["waveform"]
+        check("%s the right part of the song" % label,
+              abs(float(wave_[0, 0, 0]) * 100 - start_) < 1e-3
+              and abs(wave_.shape[-1] / 48000 - secs_) < 1e-4)
+    check("the song is locked into the latent",
+          q2["lock1"]["inputs"]["mask"][0].endswith("zero1")
+          and q2["ks1"]["inputs"]["latent_image"][0].endswith("av1")
+          and "lock2" not in q2 and "adec2" in q2 and "adec1" not in q2)
+    p1, p2 = (q2["cond%d" % i]["inputs"]["prompt"] for i in (1, 2))
+    check("singing prompt quotes the words, the reference prompt has none",
+          '<Audio 1> "line 1"' in p1 and "<Audio 1>" not in p2 and "Rain." in p2)
+    check("prompt numbers the pictures in the order they are sent",
+          "<Picture 3> is the first frame" in p1 and "begins on <Picture 3>" in p1
+          and sum(k.startswith("ref_images.") for k in q2["cond1"]["inputs"]) == 3
+          and q2["cond1"]["inputs"]["ref_images.ref_image_2"][0].endswith("sA1"))
+    check("prompt has no end card", "Picture 2 " not in p1.split("detailed_description:")[1])
+    own, _ = queue("2: Other words | She waves.", "")
+    text_ = own["cond1"]["inputs"]["prompt"]
+    check("own words and action are used", '[Shot 1] She waves. <Subject 1> sings <Audio 1> '
+          '"Other words"' in text_, text_)
+    finish(1, 2, 3)
+    q3, _ = queue("5", "")
+    tail_ = q3["song4"]["inputs"]["audio"]["waveform"]
+    check("the last clip gets silence after the song ends", float(tail_[0, 0, -1]) == 0
+          and abs(tail_.shape[-1] / 48000 - q3["cond4"]["inputs"]["length"] / 24 - 1) < 1e-4)
+    check("a clip without words is reported", "clip 4" in raises(queue, "4", ""))
+    for bad in ("0", "6", "x", "2-3: words"):
+        check("singing_clips rejects " + bad, bool(raises(queue, bad, "")))
+    check("re-rendering everything refuses to mix models",
+          "resume" in raises(queue, resume=False))
+    check("a place is only used where the clip is set", [
+        [k for k, _p in n._reference_pictures(json.loads(rdata), rrun, i)] for i in (0, 1, 4)]
+        == [["singer", "place"], ["singer", "place"], ["singer"]])
+
 class FakeVideo:
     def __init__(self, text):
         self.text = text

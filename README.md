@@ -46,6 +46,9 @@ adapted to run on AMD GPUs with ROCm.
   Before, H3 clips came out 1-3 frames short and a 172 s song ended 3.8 s early.
 - **[Spare footage](#7-video--resumable-memory-safe-batches):** every H3 clip is also saved
   untrimmed, so you can move a cut by hand.
+- **[Singing clips](#singing-clips-minimax-h3):** choose clips where the singer sings on camera.
+  They render with H3's ref2va model, lip-synced to the song and with reference pictures for the
+  singer and the place.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
@@ -339,7 +342,7 @@ for H3. This pack gives H3 a first and a last frame, so it follows the part call
 
 People and objects are named by a short visible description that stays the same, such as *the
 young woman with long black curls*. The `<Subject 1>` tags from MiniMax's other guide are for its
-reference-image mode, which this pack does not use.
+reference-image mode, which only [singing and reference clips](#singing-clips-minimax-h3) use.
 
 Camera moves use MiniMax's terms: type, amplitude and speed, as in *the camera pushes in with
 small amplitude at slow speed*. With an LLM writer these prompts are an extra pass, in which the
@@ -479,6 +482,38 @@ editing by hand. A chained clip starts on a repeat of the previous clip's last f
 the untrimmed copy skip frame 1. The next clip continues from the frame at the cut, not from
 the end of the untrimmed copy.
 
+#### Singing clips (MiniMax H3)
+
+Normal clips move from one card to the next with H3's fl2va model. On `MiniMaxSegmentsRender` you
+can give single clips to the **ref2va** model instead, by their number in the segment table:
+
+| Box | What those clips do |
+|---|---|
+| `singing_clips` | The singer sings the clip's words. Its part of the song is locked into the render, so the lips follow it. |
+| `reference_clips` | No singing. The reference pictures keep the character and the place the same. |
+
+Write `4, 7-9` or `all`. The words come from the timeline. To correct them, give the clip a line
+of its own, and describe the shot yourself after a `|` if you like:
+
+```
+4, 8-9
+7: Your children have their own front doors. | She lifts her eyes while the camera pushes in slowly.
+```
+
+- **Models:** connect the ref2va transformer, with its own Turbo LoRA, to `ref_model`.
+  `music_video_ALL_IN_ONE_MINIMAX.json` has both loaders. If you don't have the files and leave the
+  boxes empty, delete the two loaders.
+- **Pictures:** the singer and the place come from the run's `references/` folder. The place is only
+  used when one of the clip's two cards is set there. Connect your own to `singer_image` and
+  `place_image` to use those instead.
+- **Joins:** the clip starts on the previous clip's last frame and its colours are matched to it.
+  It does not aim for the next card. The clip after it continues from wherever it ended.
+- **Queues:** the two H3 models are too large to be in memory together, so a queue stops where the
+  kind of clip changes. The plan shows how many queues are left; set the Queue batch count to that.
+  Fewer switches between the two kinds means less loading.
+- **Settings:** these clips use the node's `steps` and `scheduler`, always with the `euler` sampler,
+  and render at least 124 frames, the shortest length the model was trained on.
+
 While it runs you see, per segment: **NOW RENDERING** (which segment, its timecode, its
 cards, its seed, the **full motion prompt sent to LTX**), the two frames being fed in, a
 live **VRAM / commit / RAM** reading, and **CLIP SAVED** as each clip lands. All of the
@@ -553,7 +588,7 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | **`StoryboardCardLoader`** | Gathers a deck from disk (standalone Part 3). |
 | **`StageMemoryCleaner`** | Unloads models from VRAM between stages. |
 | **`LTXSegmentsRender`** | Renders LTX 2.5 segments in resumable batches and reports the live feed. |
-| **`MiniMaxSegmentsRender`** | Renders MiniMax H3 segments with the same batching and resume behavior. |
+| **`MiniMaxSegmentsRender`** | Renders MiniMax H3 segments with the same batching and resume behavior. Can render chosen clips as singing or reference clips. |
 | **`SegmentTable`** | Every segment in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. |
 | **`SegmentVideoSaver`** | Writes each clip to `<run>/clips/` under its segment number, plus the handoff frame the next segment starts from. |
 | **`VideoSegmentStitcher`** | Joins the clips, slices the song per segment, muxes the final cut. |

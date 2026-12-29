@@ -98,6 +98,67 @@ def finish(prompt, seconds):
             f"with the {float(seconds):.2f}-second mark of the target video.\n\n{prompt}")
 
 
+def build_reference(prompt, pictures, words="", action=""):
+    """
+    A prompt for H3's ref2va model, from a stored first/last-frame prompt.
+
+    `pictures` names the reference pictures in order ("singer", "place"); the start
+    frame follows them. With `words` the clip is sung. The sections and their wording
+    are the ones that gave steady lip-sync in tests: a bare description leaves the
+    lips still. There is no end card here, so the text may not point at one.
+    """
+    prompt = str(prompt or "").strip()
+    if not is_h3_prompt(prompt):
+        prompt = build(prompt)
+    text, _, rest = prompt[len(DESCRIPTION):].partition(SOUNDSCAPE)
+    soundscape, _, music = rest.partition(MUSIC)
+    text = _one_line(action) or _one_line(text).replace(_LANDING, "")
+    text = re.sub(r"^\s*\[Shot 1\]\s*", "", text).strip()
+
+    tag = {kind: f"<Picture {n}>" for n, kind in enumerate([*pictures, "start"], 1)}
+    who = "<Subject 1>"
+    text = re.sub(r"<?\bPicture 1\b>?", tag["start"], text)
+    text = re.sub(r"<?\bPicture 2\b>?", "the end of the shot", text)
+    text = re.sub(r"\bthe subject\b", who, text, flags=re.I)
+    if words:
+        words = _one_line(words).replace('"', "'")
+        # Lips that cannot be seen cannot follow the song; an own action decides for itself.
+        sings = "sings" if _one_line(action) else "keeps the face in view and sings"
+        text += f' {who} {sings} <Audio 1> "{words}"'
+
+    defs = [f"{who} is the person {'speaking' if words else 'shown'} in this scene."]
+    summary = [f"The target video is one continuous shot of {who}."]
+    keep = [f"{who} (appears in [Shot 1]): fully_preserved - {who} retains the same face, skin, "
+            "hair and clothes, and stays in the same place under the same lighting and colour "
+            "temperature."]
+    if "singer" in tag:
+        defs.append(f"{tag['singer']} is a reference photograph of {who}.")
+        summary.append(f"{tag['singer']} supplies the appearance of {who}.")
+    if "place" in tag:
+        defs.append(f"{tag['place']} is a reference photograph of the place, with no people in it.")
+        summary.append(f"{tag['place']} supplies the place.")
+        keep.append(f"{tag['place']}: reference - the place keeps the layout, furnishings and "
+                    f"materials of {tag['place']}.")
+    defs.append(f"{tag['start']} is the first frame of [Shot 1], carried over from the previous "
+                "shot of this same continuous scene.")
+    summary.append(f"{tag['start']} is the frame this shot continues from.")
+    keep.append(f"{tag['start']} ([Shot 1] continuation anchor): fully_preserved - the shot "
+                f"continues from {tag['start']}, keeping its place, framing, colour temperature "
+                "and light.")
+    if words:
+        defs.append(f"<Audio 1> is a recording of {who}'s speaking voice.")
+        summary.append(f"<Audio 1> supplies {who}'s voice timbre.")
+        keep.append(f"<Audio 1>: reference - the target audio references the voice timbre in "
+                    f"<Audio 1> so {who} speaks with the same voice.")
+    task = "[reference generation + audio reference]" if words else "[reference generation]"
+    ending = (f"{MUSIC} N/A" if words else
+              f"{SOUNDSCAPE} {_one_line(soundscape)}\n\n{MUSIC} {_one_line(music) or 'N/A'}")
+    return ("subject_definitions:\n" + "\n".join(defs)
+            + f"\n\nsummary:\n{task} " + " ".join(summary)
+            + "\n\nretention_analysis:\n" + "\n".join(keep)
+            + f"\n\ndetailed_description:\n[Shot 1] {text}\n\n{ending}")
+
+
 # --------------------------------------------------------------------------
 # non_diegetic_music: instruments, speed and loudness, never mood words.
 
