@@ -9,7 +9,7 @@
       "type": "MarkdownNote",
       "pos": [
         60,
-        40
+        440
       ],
       "size": [
         960,
@@ -34,8 +34,8 @@
       "id": 2,
       "type": "MarkdownNote",
       "pos": [
-        60,
-        640
+        1080,
+        440
       ],
       "size": [
         960,
@@ -60,7 +60,7 @@
       "id": 4,
       "type": "AudioLyricsSegmenter",
       "pos": [
-        60,
+        610,
         1320
       ],
       "size": [
@@ -112,7 +112,7 @@
       "id": 5,
       "type": "SongTimelineReview",
       "pos": [
-        520,
+        1070,
         1120
       ],
       "size": [
@@ -180,12 +180,12 @@
       "id": 6,
       "type": "PreviewAny",
       "pos": [
-        520,
+        1070,
         1960
       ],
       "size": [
         560,
-        420
+        450
       ],
       "flags": {},
       "order": 6,
@@ -214,12 +214,12 @@
       "id": 7,
       "type": "StoryboardPromptGenerator",
       "pos": [
-        1140,
+        1690,
         1120
       ],
       "size": [
-        480,
-        760
+        560,
+        780
       ],
       "flags": {},
       "order": 7,
@@ -300,12 +300,12 @@
       "id": 8,
       "type": "PreviewAny",
       "pos": [
-        1140,
+        1690,
         1960
       ],
       "size": [
-        480,
-        420
+        560,
+        450
       ],
       "flags": {},
       "order": 8,
@@ -334,7 +334,7 @@
       "id": 9,
       "type": "StoryboardProjectSave",
       "pos": [
-        1680,
+        2310,
         1120
       ],
       "size": [
@@ -421,8 +421,8 @@
       "id": 10,
       "type": "MusicVideoStatus",
       "pos": [
-        60,
-        1700
+        610,
+        1830
       ],
       "size": [
         400,
@@ -466,8 +466,8 @@
       "id": 14,
       "type": "ResolutionSelector",
       "pos": [
-        1680,
-        1520
+        3030,
+        1120
       ],
       "size": [
         300,
@@ -513,11 +513,11 @@
       "id": 11,
       "type": "UNETLoader",
       "pos": [
-        2200,
-        1120
+        3030,
+        1350
       ],
       "size": [
-        420,
+        440,
         130
       ],
       "flags": {},
@@ -549,11 +549,11 @@
       "id": 12,
       "type": "CLIPLoader",
       "pos": [
-        2200,
-        1290
+        3030,
+        1530
       ],
       "size": [
-        420,
+        440,
         140
       ],
       "flags": {},
@@ -586,11 +586,11 @@
       "id": 13,
       "type": "VAELoader",
       "pos": [
-        2200,
-        1470
+        3030,
+        1720
       ],
       "size": [
-        420,
+        440,
         100
       ],
       "flags": {},
@@ -621,8 +621,8 @@
       "id": 15,
       "type": "StoryboardReferencesRender",
       "pos": [
-        2200,
-        1620
+        3030,
+        1870
       ],
       "size": [
         440,
@@ -724,12 +724,12 @@
       "id": 16,
       "type": "PreviewImage",
       "pos": [
-        2700,
-        1620
+        3530,
+        1120
       ],
       "size": [
-        460,
-        480
+        590,
+        520
       ],
       "flags": {},
       "order": 16,
@@ -760,12 +760,12 @@
       "id": 17,
       "type": "StoryboardReferenceSaver",
       "pos": [
-        2700,
-        2140
+        3530,
+        1690
       ],
       "size": [
-        440,
-        300
+        590,
+        110
       ],
       "flags": {},
       "order": 17,
@@ -816,12 +816,12 @@
       "id": 18,
       "type": "StoryboardCardsRender",
       "pos": [
-        3200,
+        4180,
         1120
       ],
       "size": [
         460,
-        470
+        472
       ],
       "flags": {},
       "order": 18,
@@ -921,7 +921,7 @@
       "id": 19,
       "type": "PreviewImage",
       "pos": [
-        3700,
+        4700,
         1120
       ],
       "size": [
@@ -957,11 +957,11 @@
       "id": 20,
       "type": "StoryboardCardSaver",
       "pos": [
-        3200,
-        1640
+        4180,
+        1650
       ],
       "size": [
-        420,
+        460,
         260
       ],
       "flags": {},
@@ -1006,12 +1006,12 @@
       "id": 21,
       "type": "StoryboardCardReview",
       "pos": [
-        3200,
-        1960
+        4180,
+        1970
       ],
       "size": [
-        420,
-        380
+        460,
+        180
       ],
       "flags": {},
       "order": 21,
@@ -1057,11 +1057,11 @@
       "id": 22,
       "type": "StageMemoryCleaner",
       "pos": [
-        3700,
-        1800
+        5440,
+        1120
       ],
       "size": [
-        360,
+        420,
         140
       ],
       "flags": {},
@@ -1097,8 +1097,8 @@
       "id": 23,
       "type": "UNETLoader",
       "pos": [
-        4400,
-        1120
+        5440,
+        1310
       ],
       "size": [
         420,
@@ -1132,8 +1132,8 @@
       "id": 24,
       "type": "CLIPLoader",
       "pos": [
-        4400,
-        1290
+        5440,
+        1490
       ],
       "size": [
         420,
@@ -1168,8 +1168,8 @@
       "id": 25,
       "type": "VAELoader",
       "pos": [
-        4400,
-        1470
+        5440,
+        1680
       ],
       "size": [
         420,
@@ -1202,8 +1202,8 @@
       "id": 26,
       "type": "VAELoader",
       "pos": [
-        4400,
-        1610
+        5440,
+        1830
       ],
       "size": [
         420,
@@ -1236,12 +1236,12 @@
       "id": 27,
       "type": "MiniMaxSegmentsRender",
       "pos": [
-        4400,
-        1760
+        5920,
+        1120
       ],
       "size": [
         560,
-        720
+        480
       ],
       "flags": {},
       "order": 27,
@@ -1344,12 +1344,12 @@
       "id": 28,
       "type": "PreviewAny",
       "pos": [
-        5020,
-        1760
+        6540,
+        1690
       ],
       "size": [
         560,
-        420
+        720
       ],
       "flags": {},
       "order": 28,
@@ -1378,12 +1378,12 @@
       "id": 30,
       "type": "PreviewAny",
       "pos": [
-        5020,
-        2220
+        5920,
+        1650
       ],
       "size": [
         560,
-        300
+        760
       ],
       "flags": {},
       "order": 30,
@@ -1412,11 +1412,11 @@
       "id": 29,
       "type": "VideoSegmentStitcher",
       "pos": [
-        5020,
+        6540,
         1120
       ],
       "size": [
-        440,
+        560,
         520
       ],
       "flags": {},
@@ -1516,7 +1516,7 @@
         "previewExposures": []
       },
       "widgets_values": [
-        "Global Metadata: Lo-fi hip-hop, chillhop. 78 BPM, D flat major, major scale with jazzy extensions. Laid-back and dreamy throughout, a gentle warm drift with a subtle late-night glow that deepens in the middle and dissolves softly at the end. Studying, raining-outside, headphones-on late-night listening. Bedroom production: muddy warm texture, heavy vinyl crackle, tape hiss and wow-flutter pitch wobble, low-passed dusty mix, soft-clipped drums, everything slightly detuned and cozy.\n\nVocal Details: Soft androgynous vocal, hushed half-sung half-spoken delivery, sitting low in the mix like another instrument, lazy behind-the-beat phrasing, gentle breathy timbre. Sparse murmured double-tracked harmonies, occasional wordless \"mmm\" and \"ooh\" hums drenched in tape delay and warm spring reverb. Long stretches with no vocals at all.\n\nArrangement: Dusty boom-bap drums with a soft thumping kick, cracked snare with lazy swing, brushed hi-hats, low round sub bass. Warm Rhodes piano chords with slow chorus wobble as the harmonic bed, mellow jazzy guitar licks answering the vocal lines, constant vinyl crackle as texture. Intro: rain and vinyl noise, solo Rhodes chords fading in, drums slipping in halfway. Verses: minimal \u2014 drums, bass, Rhodes, soft guitar fills between lines. Instrumental sections: guitar and Rhodes trade relaxed jazzy phrases over the beat, occasional muted trumpet ghost notes far in the background. Bridge: drums drop away to rain, crackle, and floating detuned Rhodes, then the beat eases back in. Outro: elements fade one by one until only vinyl crackle and a last unresolved Rhodes chord remain.",
+        "Global Metadata: Lo-fi hip-hop, chillhop. 78 BPM, D flat major, major scale with jazzy extensions. Laid-back and dreamy throughout, a gentle warm drift with a subtle late-night glow that deepens in the middle and dissolves softly at the end. Studying, raining-outside, headphones-on late-night listening. Bedroom production: muddy warm texture, heavy vinyl crackle, tape hiss and wow-flutter pitch wobble, low-passed dusty mix, soft-clipped drums, everything slightly detuned and cozy.\n\nVocal Details: Soft androgynous vocal, hushed half-sung half-spoken delivery, sitting low in the mix like another instrument, lazy behind-the-beat phrasing, gentle breathy timbre. Sparse murmured double-tracked harmonies, occasional wordless \"mmm\" and \"ooh\" hums drenched in tape delay and warm spring reverb. Long stretches with no vocals at all.\n\nArrangement: Dusty boom-bap drums with a soft thumping kick, cracked snare with lazy swing, brushed hi-hats, low round sub bass. Warm Rhodes piano chords with slow chorus wobble as the harmonic bed, mellow jazzy guitar licks answering the vocal lines, constant vinyl crackle as texture. Intro: rain and vinyl noise, solo Rhodes chords fading in, drums slipping in halfway. Verses: minimal — drums, bass, Rhodes, soft guitar fills between lines. Instrumental sections: guitar and Rhodes trade relaxed jazzy phrases over the beat, occasional muted trumpet ghost notes far in the background. Bridge: drums drop away to rain, crackle, and floating detuned Rhodes, then the beat eases back in. Outro: elements fade one by one until only vinyl crackle and a last unresolved Rhodes chord remain.",
         "[Intro]\nMmm...\n(rain on the window)\nOoh...\n\n[Verse]\nMidnight and the canvas glows\nDragging little wires where the current flows\nType a quiet dream, let the sampler drift\nNoise into a picture, like the fog just lifts\nTwenty slow steps, I'm in no hurry now\nLatents turning colors and I don't know how\nEvery render's like a polaroid I found\nSoft focus memories, no sound\n\n[Instrumental]\n\n[Verse]\nQueue another frame, let the motion breathe\nPictures start to move like the falling leaves\nVideo drifting by at twenty-four\nLittle animations on my bedroom floor\nSeed after seed like the rain outside\nSome of them are keepers, some I let slide\nSave the ones that feel like a Sunday slow\nNode to node to node... and off we go\n\n[Chorus]\nMmm... let it render on\n(take your time, take your time)\nOoh... by the morning it'll all be done\n(one more queue, one more try)\n\n[Instrumental]\n\n[Bridge]\nRain keeps drawing pictures on the glass...\nMy machine keeps dreaming...\nNeither of us fast...\n\n[Chorus]\nMmm... let it render on\n(take your time, take your time)\nOoh... by the morning it'll all be done\n(one more queue, one more try)\n\n[Instrumental]\n\n[Outro]\nMmm...\n(node to node)\nOoh... goodnight",
         60,
         197122968890040,
@@ -1531,11 +1531,11 @@
       "id": 31,
       "type": "StageMemoryCleaner",
       "pos": [
-        500,
-        1580
+        610,
+        1700
       ],
       "size": [
-        340,
+        400,
         80
       ],
       "flags": {},
@@ -1569,12 +1569,12 @@
       "id": 32,
       "type": "PreviewAny",
       "pos": [
-        3700,
-        1120
+        4700,
+        1790
       ],
       "size": [
-        560,
-        520
+        620,
+        620
       ],
       "flags": {},
       "order": 32,
@@ -1603,12 +1603,12 @@
       "id": 33,
       "type": "PreviewAny",
       "pos": [
-        2700,
-        2180
+        3530,
+        1850
       ],
       "size": [
-        560,
-        520
+        590,
+        560
       ],
       "flags": {},
       "order": 33,
@@ -1637,12 +1637,12 @@
       "id": 34,
       "type": "SegmentTable",
       "pos": [
-        1680,
-        1540
+        2310,
+        1520
       ],
       "size": [
-        560,
-        460
+        600,
+        890
       ],
       "flags": {},
       "order": 10,
@@ -2164,8 +2164,8 @@
       "bounding": [
         40,
         1060,
-        2080,
-        1360
+        2890,
+        1380
       ],
       "color": "#3f789e",
       "font_size": 30,
@@ -2175,10 +2175,10 @@
       "id": 2,
       "title": "QUEUE 2 : references -> cards  (stops for approval)",
       "bounding": [
-        2160,
+        3010,
         1060,
-        2200,
-        1400
+        2330,
+        1380
       ],
       "color": "#3f9e5a",
       "font_size": 30,
@@ -2188,10 +2188,10 @@
       "id": 3,
       "title": "VIDEO BATCHES : cards -> MiniMax H3 video -> final cut",
       "bounding": [
-        4380,
+        5420,
         1060,
-        1240,
-        1480
+        1700,
+        1380
       ],
       "color": "#9e6b3f",
       "font_size": 30,
