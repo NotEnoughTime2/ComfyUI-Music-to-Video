@@ -219,6 +219,37 @@ for chained in (True, False):
           [c["batch_index"] for c in cut] == [0] + [int(chained)] * (len(song) - 1))
     check("H3 hands on the last kept frame, " + tag,
           all(part["hand%d" % i]["batch_index"] == c["length"] - 1 for i, c in enumerate(cut)))
+    # The saver gets the clip twice: cut to the song, and as H3 rendered it.
+    check("H3 also passes on every untrimmed clip, " + tag,
+          all(part["cut%d" % i]["image"] == part["full%d" % i]["images"]
+              and part["save%d" % i]["untrimmed"][0].endswith("full%d" % i)
+              and part["save%d" % i]["video"][0].endswith("vid%d" % i)
+              for i in range(len(song))))
+
+
+class FakeVideo:
+    def __init__(self, text):
+        self.text = text
+
+    def save_to(self, path, **_):
+        if self.text is None:
+            raise OSError("disk full")
+        with open(path, "w") as fh:
+            fh.write(self.text)
+
+
+spare_run = tempfile.mkdtemp(prefix="audit_spare_")
+real_input, n.ComfyInputImpl = n.ComfyInputImpl, None
+for spare in ("whole clip", None):
+    cm["SegmentVideoSaver"]().save_segment(FakeVideo("cut clip"), spare_run, 3,
+                                           untrimmed=FakeVideo(spare))
+    saved = os.path.join(spare_run, "clips", "clip_003.mp4")
+    full = os.path.join(spare_run, "clips_untrimmed", "clip_003_full.mp4")
+    check("untrimmed copy " + ("is saved apart from the clip" if spare else
+                               "can fail without losing the clip"),
+          open(saved).read() == "cut clip" and os.path.isfile(full) == bool(spare)
+          and os.listdir(os.path.dirname(saved)) == ["clip_003.mp4"])
+n.ComfyInputImpl = real_input
 
 if shutil.which("ffmpeg") and shutil.which("ffprobe"):
     def ff(*args):
