@@ -323,9 +323,8 @@ type into `subject`, `setting`, `visual_style`, `motion_style` or `global_prompt
 also reaches the model, as do `subject_mode`, `vary_shots` and a style preset or description
 chosen at STOP 1 (with the *Auto* preset the model picks the look from the sound). They
 override the model's own ideas. Changing any of them writes a new set of prompts; leaving
-them all empty keeps the set you have. If the current run already has clips, give
-`project_name` a new name first: clips on disk are skipped, so the old ones would otherwise
-be mixed with the new prompts.
+them all empty keeps the set you have. If the current project already has clips, set
+`project` on the save node to `<< new project >>` first.
 
 **Camera framing.** `vary_shots` has three choices. Changing it writes a new set of prompts.
 
@@ -583,9 +582,18 @@ overwritten** &mdash; delete the runs you don't want.
 **`run_mode`** on the project-save node:
 
 - **`new run every queue`** *(Part 1 default)* &mdash; each queue writes its own project.
-- **`one run per song + timeline`** *(all-in-one default)* &mdash; the same song, timeline
-  and style always resolve to the same folder, so every execution of one project writes
-  into it. Change the song or the timing and you get a new run.
+- **`use the project chosen below`** *(all-in-one default)* &mdash; the `project` list decides.
+
+**`project`**, new or existing, on the same node:
+
+- **`<< new project >>`** starts a fresh folder on the next queue, even for the same song. The
+  list then changes to that folder's name, so the following queues (cards, clips) continue in it.
+- **An existing folder** continues that project. Finished clips are skipped as usual.
+- **To start over**, set it back to `<< new project >>`. Typing a new `project_name` does that too.
+- A project that has clips does not accept another song, other clip timing, or different cards
+  or references. The queue stops and says so, and the old files stay as they are. Cards that
+  were just rendered are not lost: a new project reuses them.
+- A project with cards but no clips yet takes the new cards in place of the old ones.
 
 ---
 

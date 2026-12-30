@@ -439,7 +439,8 @@
       },
       "widgets_values": [
         "music_video",
-        "new run every queue"
+        "new run every queue",
+        "<< new project >>"
       ],
       "title": "3. Save the run  (draft until you approve)",
       "color": "#223",

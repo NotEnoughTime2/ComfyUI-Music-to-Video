@@ -1464,37 +1464,104 @@ def _new_run_dir(project_name):
     return path, run_id
 
 
-def _run_key(project_name, storyboard_data):
-    """A stable id for 'this song, this timeline, this style'."""
-    import hashlib
-    return hashlib.sha1(
-        (str(project_name) + "|" + str(storyboard_data)).encode("utf-8")).hexdigest()[:6]
+NEW_PROJECT = "<< new project >>"
+RUN_MODE_NEW = "new run every queue"
+RUN_MODE_PROJECT = "use the project chosen below"
+# <project name>__<date>-<time>__<id>, the only names a run folder is created with.
+_RUN_NAME = re.compile(r"^[A-Za-z0-9.-][A-Za-z0-9._-]*__\d{8}-\d{6}__[0-9a-f]{6}$")
 
 
-def _stable_run_dir(project_name, run_id):
-    """The run folder for a given key, reused if it already exists.
+def _chosen_run_dir(project_name, project):
+    """The run folder for the 'project' choice, and whether it already existed.
 
-    The all-in-one workflow queues three times for ONE project (approve the
-    timeline, approve the cards, render). A new folder per queue would strand
-    the cards in the previous one, so there the run is identified by its
-    content: same song + timeline + style -> same folder, every time.
+    The all-in-one workflow queues several times for ONE project, so the choice
+    has to survive from queue to queue. The canvas swaps NEW_PROJECT for a fresh
+    folder name at the moment of queueing (web/js/projectchoice.js); the first
+    queue that gets here creates that folder and the later ones continue in it.
+    NEW_PROJECT itself only arrives when a workflow is queued without the canvas.
     """
-    root = _runs_root()
-    safe = _safe_name(project_name)
-    suffix = "__" + run_id
-    try:
-        for entry in os.listdir(root):
-            if entry.startswith(safe + "__") and entry.endswith(suffix):
-                path = os.path.join(root, entry)
-                os.makedirs(os.path.join(path, "cards"), exist_ok=True)
-                return path, run_id
-    except OSError:
-        pass
-    import datetime
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = os.path.join(root, f"{safe}__{stamp}{suffix}")
+    project = str(project or "").strip()
+    if project in ("", NEW_PROJECT):
+        return _new_run_dir(project_name)[0], False
+    path = os.path.join(_runs_root(), project)
+    if not _RUN_NAME.match(project):
+        # Any folder with a project in it may be continued, but never a path elsewhere.
+        if project not in _list_runs():
+            raise ValueError(f"Project '{project}' was not found in {_runs_root()}.\n"
+                             f"Pick another one under 'project', or '{NEW_PROJECT}'.")
+    existed = os.path.isfile(os.path.join(path, "project.json"))
     os.makedirs(os.path.join(path, "cards"), exist_ok=True)
-    return path, run_id
+    return path, existed
+
+
+def _count_files(run_dir, folder, pattern):
+    try:
+        return sum(1 for name in os.listdir(os.path.join(run_dir, folder))
+                   if re.match(pattern, name, re.IGNORECASE))
+    except OSError:
+        return 0
+
+
+def _clip_count(run_dir):
+    return _count_files(run_dir, "clips", r"^clip_\d+\.mp4$")
+
+
+def _refuse_project(run_dir, reason):
+    raise ValueError(
+        f"{reason}\nNothing in '{os.path.basename(run_dir)}' was changed.\n\n"
+        f"To start over, set 'project' on the 'Save the run' node to '{NEW_PROJECT}' and queue "
+        "again. References and cards that are already rendered are reused.\n"
+        "To go on with this project, put the settings back to the ones it was made with.")
+
+
+def _check_same_project(run_dir, data, prompt_list):
+    """Stop before a project gets another song, or cards its clips were not made from."""
+    clips = _clip_count(run_dir)
+    if not clips and not _count_files(run_dir, "cards", r"^card_\d+\.png$"):
+        return
+    with open(os.path.join(run_dir, "project.json"), encoding="utf-8") as handle:
+        saved = json.load(handle)
+
+    source, kept = data.get("audio_path") or "", saved.get("audio_path") or ""
+    kept = os.path.join(run_dir, os.path.basename(kept.replace("\\", "/"))) if kept else ""
+    if (os.path.isfile(source) and os.path.isfile(kept)
+            and resume_cache.file_hash(source) != resume_cache.file_hash(kept)):
+        _refuse_project(run_dir, "This project was made with a different song.")
+    if not clips:
+        return
+
+    def cuts(project):
+        return [(round(float(seg["start_time"]), 2), round(float(seg["end_time"]), 2))
+                for seg in project.get("segments", [])]
+
+    if cuts(saved) != cuts(data):
+        _refuse_project(run_dir, f"This project already has {clips} clip(s), and the clip "
+                                 "timing is now different.")
+    if prompt_list and saved.get("prompt_list") and saved["prompt_list"] != prompt_list:
+        _refuse_project(run_dir, f"This project already has {clips} clip(s), and the card "
+                                 "prompts are now different.")
+
+
+def _save_pictures(run_dir, pictures, what):
+    """Write [(path, uint8 array)], unless that would change pictures clips were made from.
+
+    Finished clips are skipped, so new cards under old clips would leave a project
+    whose video does not match its storyboard.
+    """
+    from PIL import Image
+
+    if _clip_count(run_dir):
+        for path, array in pictures:
+            if not os.path.isfile(path):
+                continue
+            with Image.open(path) as img:
+                old = np.asarray(img.convert("RGB"), dtype=np.int16)
+            # Up to 2 of 255 is rounding, not another picture.
+            if old.shape != array.shape or np.abs(old - array.astype(np.int16)).max() > 2:
+                _refuse_project(run_dir, f"This project already has {_clip_count(run_dir)} "
+                                         f"clip(s), and the {what} are now different.")
+    for path, array in pictures:
+        Image.fromarray(array).save(path, compress_level=4)
 
 
 def _first_number(run_dir):
@@ -1646,20 +1713,26 @@ class StoryboardProjectSave:
             "required": {
                 "storyboard_data": ("STRING", {"forceInput": True}),
                 "project_name": ("STRING", {"default": "music_video"}),
-                "run_mode": (["new run every queue",
-                              "one run per song + timeline"], {
-                    "default": "new run every queue",
+                "run_mode": ([RUN_MODE_NEW, RUN_MODE_PROJECT], {
+                    "default": RUN_MODE_NEW,
                     "tooltip": "New run every queue: each queue of Part 1 writes its own "
-                               "project folder. One run per song + timeline: the same song, "
-                               "timeline and style always resolve to the SAME folder - "
-                               "required by the all-in-one workflow, which queues three times "
-                               "for one project.",
+                               "project folder. Use the project chosen below: for the "
+                               "all-in-one workflow, which queues several times for one "
+                               "project.",
                 }),
             },
             "optional": {
                 "prompt_list": ("STRING", {"forceInput": True}),
                 "animation_prompts": ("STRING", {"forceInput": True}),
                 "reference_plan": ("STRING", {"forceInput": True}),
+                "project": ([NEW_PROJECT] + _list_runs(), {
+                    "default": NEW_PROJECT,
+                    "tooltip": "New project: the next queue starts a fresh folder, and this box "
+                               "then shows its name so the following queues continue in it. Set "
+                               "it back to new project to start over; nothing in the old folder "
+                               "is touched. Or pick an existing project to continue that one. "
+                               "Only used when run_mode is 'use the project chosen below'.",
+                }),
             }
         }
 
@@ -1671,31 +1744,43 @@ class StoryboardProjectSave:
     DESCRIPTION = "Saves the approved timeline so the next workflow can load it."
 
     @classmethod
-    def IS_CHANGED(cls, run_mode="new run every queue", project_name="music_video",
-                   storyboard_data="", **kwargs):
-        # Never cache in "new run every queue" mode: re-queueing with unchanged
+    def VALIDATE_INPUTS(cls, project=NEW_PROJECT, run_mode=RUN_MODE_NEW):
+        # Naming them here skips ComfyUI's list check: a project that this queue is
+        # about to create is not in the list yet, and older workflows hold the
+        # previous wording of run_mode.
+        return True
+
+    @classmethod
+    def IS_CHANGED(cls, run_mode=RUN_MODE_NEW, project=NEW_PROJECT, **kwargs):
+        # Never cache when a new folder is due: re-queueing with unchanged
         # settings would otherwise hit ComfyUI's cache, the node would silently
         # not execute, and no new project would appear - which looks exactly
         # like the save being broken.
-        if str(run_mode).startswith("new run"):
+        if str(run_mode).startswith("new run") or project in (None, "", NEW_PROJECT):
             return float("nan")
-        return _run_key(project_name, storyboard_data)
+        exists = os.path.isfile(os.path.join(_runs_root(), str(project), "project.json"))
+        return str(project) if exists else float("nan")
 
     def save_project(self, storyboard_data, project_name="music_video",
                      prompt_list=None, animation_prompts=None, reference_plan=None,
-                     run_mode="new run every queue"):
+                     run_mode=RUN_MODE_NEW, project=NEW_PROJECT):
         data = json.loads(storyboard_data)
         # Part 1 always leaves you a project to open, and every queue gets its own
         # uniquely identified folder - approved or not. Refusing to save until a
         # toggle is flipped just looks like the step failed, and reusing a folder
         # would let one run overwrite another run's cards, clips and song.
         approved = bool(data.get("approved", True))
-        if str(run_mode).startswith("new run"):
-            run_dir, run_id = _new_run_dir(project_name)
+        every_queue = str(run_mode).startswith("new run")
+        if every_queue:
+            run_dir, continued = _new_run_dir(project_name)[0], False
         else:
-            run_dir, run_id = _stable_run_dir(project_name,
-                                              _run_key(project_name, storyboard_data))
-        data["project_name"] = project_name
+            run_dir, continued = _chosen_run_dir(project_name, project)
+        if continued:
+            _check_same_project(run_dir, data, json.loads(prompt_list) if prompt_list else None)
+        run_id = os.path.basename(run_dir).rsplit("__", 1)[-1]
+        # A continued project keeps its own name, whatever the name box says now.
+        data["project_name"] = (os.path.basename(run_dir).rsplit("__", 2)[0] if continued
+                                else project_name)
         data["run_dir"] = run_dir
         data["run_id"] = run_id
         data["approved"] = approved
@@ -1730,18 +1815,24 @@ class StoryboardProjectSave:
             json.dump(data, handle, indent=2, ensure_ascii=False)
 
         segments = data.get("segments", [])
-        report = (f"SAVED RUN  {os.path.basename(run_dir)}\n"
+        heading = "CONTINUING PROJECT" if continued else "SAVED RUN" if every_queue else "NEW PROJECT"
+        report = (f"{heading}  {os.path.basename(run_dir)}\n"
                   f"run id : {run_id}   ({'APPROVED' if approved else 'not approved yet'})\n"
                   f"{path}\n"
                   f"{len(segments)} clips, {data.get('card_count', len(segments) + 1)} cards, "
                   f"lyrics from {data.get('lyric_source', 'custom_lyrics')}.\n"
                   f"Style: {data.get('style_preset', '-')}\n"
                   f"{len(data.get('prompt_list') or [])} card prompts stored.\n"
-                  f"song kept at: {data.get('audio_path')}\n\n"
+                  f"song kept at: {data.get('audio_path')}\n\n")
+        if every_queue:
+            report += (
                   f"In Part 2, leave the 'run' dropdown on '{RUN_LATEST}' - it already "
                   f"points here. To pick this run by name, press 'refresh run list' on "
                   f"the loader node first.")
-        if not approved:
+        else:
+            report += (f"The next queues continue in this project. To start over, set 'project' "
+                       f"to '{NEW_PROJECT}'.")
+        if every_queue and not approved:
             report += ("\n\nEvery queue writes its own run, so nothing here will be "
                        "overwritten by the next one.\nFlip 'approve_timeline' to APPROVED "
                        "once the timeline is right - that marks the run approved and keeps "
@@ -2054,14 +2145,14 @@ class StoryboardCardSaver:
             _safe_print(f"[StoryboardCardSaver] {report}")
             return {"ui": {"text": (report,)}, "result": (report,)}
 
-        written = []
+        written, pictures = [], []
         for offset in range(images.shape[0]):
             index = max(1, int(card_index)) - 1 + offset
             array = images[offset].detach().cpu().numpy()
             array = np.clip(array * 255.0, 0, 255).astype(np.uint8)
-            path = _card_path(run_dir, index)
-            Image.fromarray(array).save(path, compress_level=4)
+            pictures.append((_card_path(run_dir, index), array))
             written.append(index + 1)
+        _save_pictures(run_dir, pictures, "cards")
 
         have = len(_card_files(folder))
         report = (f"Saved card(s) {written} -> {folder}\n"
@@ -2591,15 +2682,16 @@ class SongTimelineReview(ForceRerunMixin):
             hints = [
                 " Timeline APPROVED. The storyboard prompts for "
                 f"{len(segments) + 1} cards are being generated.",
-                " This queue is saved as its own run, marked approved.",
+                " In the all-in-one, 'project' on 'Save the run' decides whether this starts",
+                " a new project or continues one.",
                 " Turn approve_timeline off again to come back and retime.",
             ]
         else:
             hints = [
                 " HOW TO RETIME : type per-clip seconds into 'clip_durations',",
                 "                 e.g.  6, 6, 8, 5.5, 10   (anything left off keeps the auto length)",
-                " This queue IS saved - Part 2 can open it right away. Every queue writes",
-                " its own run folder, so nothing you have already made is overwritten.",
+                " In the all-in-one, cards and clips wait here until this is APPROVED.",
+                " In Part 1 this queue IS saved, in its own run folder, and Part 2 can open it.",
                 " Flip the TOP toggle 'approve_timeline' to APPROVED once the timing is",
                 " right, to mark which run you settled on.",
             ]
@@ -5395,23 +5487,22 @@ class StoryboardReferenceSaver:
     DESCRIPTION = "Saves every reference angle into <run>/references/ as a named sheet."
 
     def save_references(self, images, sheet_layout, run_dir):
-        from PIL import Image
-
         folder = _run_references_dir(run_dir)
         try:
             layout = json.loads(sheet_layout)
         except Exception:
             layout = []
 
-        saved = []
+        saved, pictures = [], []
         for i in range(images.shape[0]):
             entry = layout[i] if i < len(layout) else {}
             ref_id = _safe_name(entry.get("ref_id", f"reference_{i}"), f"reference_{i}")
             view = _safe_name(entry.get("view", f"view_{i}"), f"view_{i}")
             name = f"{ref_id}__{view}.png"
             array = np.clip(images[i].detach().cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
-            Image.fromarray(array).save(os.path.join(folder, name), compress_level=4)
+            pictures.append((os.path.join(folder, name), array))
             saved.append((name, entry))
+        _save_pictures(run_dir, pictures, "references")
 
         # A plain-text sheet beside the images, so the folder explains itself.
         index_path = os.path.join(folder, "references.txt")
@@ -6342,6 +6433,7 @@ class LTXSegmentsRender(ForceRerunMixin):
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
                 " to redo all of them, switch 'resume' to 're-render every clip'.",
+                f" For a new video, set 'project' on 'Save the run' to '{NEW_PROJECT}'.",
                 "=" * 78])
             _safe_print(done)
             # Still send the board: finishing a song must not blank the table.
@@ -7096,6 +7188,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
                 " to redo all of them, switch 'resume' to 're-render every clip'.",
+                f" For a new video, set 'project' on 'Save the run' to '{NEW_PROJECT}'.",
                 "=" * 78])
             _safe_print(done)
             # Still send the board: finishing a song must not blank the table.
