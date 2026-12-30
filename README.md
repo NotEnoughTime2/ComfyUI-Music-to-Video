@@ -524,6 +524,11 @@ of its own, and describe the shot yourself after a `|` if you like:
   and the **SAVE the reference sheet** node lists them. Eight is the most.
   - All places you choose are described to H3 as one place, seen from different positions. In a song
     with several places, give clips their own pictures on a line of their own: `7-9: 2, 6`.
+  - H3 is told in a short line what each picture shows, such as "an unpopulated set reference". To use
+    your own words, write `5 = the empty stage seen from the crowd`. For pictures you connected, write
+    `singer 2 = the clothing worn by the singer` or `place 1 = the bar`.
+  - In an action you write in `singing_clips`, call the singer `<Subject 1>`. The place is `<Subject 2>`,
+    objects come after it, and `start frame` stands for the picture the clip begins on.
   - Each picture adds render time. Clips that are already rendered stay as they are; delete a
     `clip_NNN.mp4` to render it again with other pictures.
   - Empty: one picture of the singer, and one of the place when one of the clip's two cards is set

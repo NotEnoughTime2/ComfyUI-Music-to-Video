@@ -343,7 +343,7 @@ if shutil.which("ffmpeg"):
           and "audio re" not in p2)
     check("prompt numbers the pictures in the order they are sent",
           "singer in <Picture 1>" in p1 and "place in <Picture 2>" in p1
-          and "<Picture 3> is the first frame" in p1 and "begins on <Picture 3>" in p1
+          and "<Picture 3> is the continuity reference and the first frame" in p1 and "begins on <Picture 3>" in p1
           and sum(k.startswith("ref_images.") for k in q2["cond1"]["inputs"]) == 3
           and q2["cond1"]["inputs"]["ref_images.ref_image_2"][0].endswith("sA1"))
     check("prompt has no end card", "Picture 2 " not in p1.split("detailed_description:")[1])
@@ -382,7 +382,7 @@ if shutil.which("ffmpeg"):
         colours, json.dumps(layout_), prun)["result"][2]
     check("the saver numbers the sheet from 1", "1 front, 2 back" in said_ and "5 front, 6 back" in said_, said_)
     Image.new("RGB", (32, 32)).save(os.path.join(prun, "references", "old_sheet__front.png"))
-    check("the sheet is read back in its own order", [(k, w) for _f, k, w in n._sheet_pictures(prun)]
+    check("the sheet is read back in its own order", [(k, w) for _f, k, w, _v in n._sheet_pictures(prun)]
           == [(e["kind"], e["name"]) for e in layout_])
 
     def pick(text, singing="1", refs="2-5", run=prun, **kw):
@@ -408,7 +408,11 @@ if shutil.which("ffmpeg"):
                  "<Subject 3> is the chrome microphone in <Picture 4>, with",
                  "<Subject 3> (appears in [Shot 1]): fully_preserved",
                  "in <Subject 2> with <Subject 3> that begins on <Picture 5>",
-                 "<Picture 5> is the first frame", "<Subject 3>, the chrome microphone, belongs"):
+                 "<Picture 5> is the continuity reference and the first frame",
+                 "<Picture 1> shows <Subject 1>, view from behind.",
+                 "<Picture 2> is an unpopulated set reference: the bar, front view.",
+                 "<Picture 3> is another unpopulated set reference: the bar, view from behind.",
+                 "<Picture 4> shows <Subject 3>, front view.", "<Subject 3>, the chrome microphone, belongs"):
         check("chosen pictures are named: " + part, part in text_, text_)
     check("without a place the object is subject 2",
           "<Subject 2> is the chrome microphone in <Picture 1>" in conds[2]["prompt"], conds[2]["prompt"])
@@ -418,6 +422,26 @@ if shutil.which("ffmpeg"):
     conds, _ = pick("", singer_image=colours[:3])
     check("a connected batch is used whole", len(shades(conds[0])[0]) == 3
           and "singer in <Picture 1>, <Picture 2> and <Picture 3>, with" in conds[0]["prompt"])
+    conds, _ = pick("5\n5 = a silver microphone.\nsinger 2 = the clothing worn by <Subject 1>",
+                    singer_image=colours[:2])
+    text_ = conds[0]["prompt"]
+    check("own descriptions are used", "singer in <Picture 1>, with" in text_
+          and "<Picture 1> is a picture of <Subject 1>. <Picture 2> shows the clothing worn by <Subject 1>." in text_
+          and "<Picture 3> shows a silver microphone." in text_, text_)
+    conds, _ = pick("singer 1 = her face", run=tempfile.mkdtemp(), singer_image=colours[:1])
+    check("connected pictures can be described without a sheet", "<Picture 1> shows her face." in conds[0]["prompt"])
+    text_ = pack.h3_prompt.build_reference(stored, [("clothes", "Worn Leather Jacket", "front", "")])
+    check("clothing belongs to the singer", "<Picture 1> provides the clothing worn by <Subject 1>: "
+          "the worn leather jacket, front view." in text_ and "person in <Picture 2>" in text_
+          and "<Subject 2>" not in text_, text_)
+    check("clothing is recognised", [pack.h3_prompt.is_clothing(t) for t in (
+        "Worn Leather Jacket", "the clothing worn by <Subject 1>", "The Jacket", "Jacket Pocket Contents",
+        "Chrome Microphone on Black Stand", "her face above the jacket")] == [True, True, True, False, False, False])
+    check("an own action keeps its picture numbers", "uses <Picture 2>." in pack.h3_prompt.build_reference(
+        stored, [("singer", "", "", ""), ("prop", "Mic", "front", "")], action="She uses <Picture 2>."))
+    for bad, why in (("9 = x", "not there"), ("singer 1 = x", "not there"), ("a = x", "not a description"),
+                     ("1 =", "not a description")):
+        check("descriptions reject " + bad, why in raises(pick, bad), raises(pick, bad))
     for bad, why in (("0", "count from 1 to 6"), ("7", "count from 1 to 6"), ("x", "not a picture"),
                      ("9: 1", "this song's clips")):
         check("reference_pictures rejects " + bad, why in raises(pick, bad), raises(pick, bad))
@@ -739,11 +763,11 @@ for words_, language_, sung_ in (
     check("sung words: %s" % ascii(words_), h3.sung_words(words_, language_) == sung_,
           ascii(h3.sung_words(words_, language_)))
 styled = h3.build_reference(h3.build("Live-action, cinematic, a wide shot begins on Picture 1. "
-                                     "The singer turns.", "Rain."), [("singer", "")])
+                                     "The singer turns.", "Rain."), [("singer", "", "", "")])
 check("the style comes before [Shot 1]", "style is live-action, cinematic.\n[Shot 1] A wide shot" in styled, styled)
 check("the person in the text is tied to the picture", "<Subject 1>, the singer, turns" in styled, styled)
 check("also when only the face is named", "with <Subject 1>'s face filling" in h3.build_reference(
-          h3.build("A close-up, with the singer's face filling the frame."), [("singer", "")]))
+          h3.build("A close-up, with the singer's face filling the frame."), [("singer", "", "", "")]))
 check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
 check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
 
