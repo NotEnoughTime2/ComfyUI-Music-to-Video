@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### Queue 1 - plan\nWrite a music caption and lyrics in MiniMax Music 3; it generates the song, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. With ComfyUI's `--cache-none`, the MiniMax H3 node renders every unfinished clip in one queue, so H3 loads once. Otherwise it renders 4 per queue, and you queue again until all clips are present. `clips_per_queue` sets your own number (0 = automatic). Each clip is saved immediately, so you can stop at any time; completed clips are skipped next time. MiniMax uses 20 steps with `res_multistep`/`simple` and has no negative prompt.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every clip exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
+        "# MUSIC VIDEO - ALL IN ONE (MiniMax H3)\n\nThis graph covers planning, cards, and the final video. It pauses twice, then renders video in resumable batches.\n\n### New project or existing one\n**3. Save the run** has a `project` list. `<< new project >>` starts a fresh folder on the next queue; the list then shows that folder's name, so the queues after it continue there. To start over, set it back to `<< new project >>`. To go on with an earlier video, pick its folder.\n\n### Queue 1 - plan\nWrite a music caption and lyrics in MiniMax Music 3; it generates the song, then queue. Review the timeline, lyrics, references, and prompts at STOP 1. Optional style and subject fields override the song-derived choices.\n\n### Queue 2 - render images\nEnable `approve_timeline` and queue. The run is saved, reference sheets and all cards render, then STOP 2 lets you review the deck.\n\n### Video batches - render and resume\nEnable `approve_cards` and queue. With ComfyUI's `--cache-none`, the MiniMax H3 node renders every unfinished clip in one queue, so H3 loads once. Otherwise it renders 4 per queue, and you queue again until all clips are present. `clips_per_queue` sets your own number (0 = automatic). Each clip is saved immediately, so you can stop at any time; completed clips are skipped next time. MiniMax uses 20 steps with `res_multistep`/`simple` and has no negative prompt.\n\nThe stitcher may show an incomplete preview after an early batch; `final_music_video.mp4` is complete after every clip exists.\n\nA single **Card + video size** node keeps the cards and video at the same aspect ratio. All outputs stay under one run folder in `output/storyboard_projects/`: `project.json`, `song.wav`, `references/`, `cards/`, `clips/`, `segments/`, and `final_music_video.mp4`."
       ],
       "title": "READ ME - two stops, then video batches",
       "color": "#432",
@@ -412,9 +412,10 @@
       },
       "widgets_values": [
         "music_video",
-        "one run per song + timeline"
+        "use the project chosen below",
+        "<< new project >>"
       ],
-      "title": "3. Save the run  (same run for every stage)",
+      "title": "3. Save the run  (NEW or EXISTING project?)",
       "color": "#223",
       "bgcolor": "#335"
     },
