@@ -47,6 +47,19 @@ for name, cls in cm.items():
     fn = getattr(cls, "FUNCTION", "")
     check(name + " RETURN/FUNCTION", hasattr(cls, "RETURN_TYPES") and callable(getattr(cls, fn, None)))
 
+# The boxes say "clip" on screen while saved workflows keep the "segment" names.
+labels = json.load(open(os.path.join(PACK, "locales", "en", "nodeDefs.json"), encoding="utf-8"))
+unlabelled = []
+for name, cls in cm.items():
+    it, own = cls.INPUT_TYPES(), labels.get(name, {})
+    boxes = [k for part in ("required", "optional") for k in it.get(part, {})]
+    outs = getattr(cls, "RETURN_NAMES", ())
+    unlabelled += [name + "." + k for k in boxes
+                   if ("segment" in k.lower()) != (k in own.get("inputs", {}))]
+    unlabelled += [name + "." + k for i, k in enumerate(outs)
+                   if ("segment" in k.lower()) != (str(i) in own.get("outputs", {}))]
+check("every segment-named box is shown as clip", not unlabelled, unlabelled)
+
 # ---- 2. LTX expansion ------------------------------------------------------
 LTX = cm["LTXSegmentsRender"]()
 N = 5
@@ -328,7 +341,13 @@ if shutil.which("ffmpeg"):
     tail_ = q3["song4"]["inputs"]["audio"]["waveform"]
     check("the last clip gets silence after the song ends", float(tail_[0, 0, -1]) == 0
           and abs(tail_.shape[-1] / 48000 - q3["cond4"]["inputs"]["length"] / 24 - 1) < 1e-4)
-    check("a clip without words is reported", "clip 4" in raises(queue, "4", ""))
+    os.remove(os.path.join(rrun, "clips", "clip_003.mp4"))
+    q4, plan4 = queue("all", "")
+    check("a singing clip without words becomes a reference clip", saved(q4) == [3, 4]
+          and "song3" not in q4 and "song4" in q4 and "singing clip(s) 4:" in plan4, plan4[-500:])
+    check("the timeline counts clips from 1", " 001" in n._timeline_table(
+        {"segments": five}, "T", True, [], []) and " 000" not in n._timeline_table(
+        {"segments": five}, "T", True, [], []))
     for bad in ("0", "6", "x", "2-3: words"):
         check("singing_clips rejects " + bad, bool(raises(queue, bad, "")))
     check("re-rendering everything refuses to mix models",

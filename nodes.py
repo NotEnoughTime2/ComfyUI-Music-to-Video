@@ -850,7 +850,7 @@ def _drain_whisper_segments(seg_iter, label=""):
         count += 1
         if count == 1 or count % 10 == 0:
             _safe_print(f"[AudioLyricsSegmenter]   ...transcribed up to "
-                        f"{float(seg.end):.0f}s ({count} segments)")
+                        f"{float(seg.end):.0f}s ({count} parts)")
         words = getattr(seg, "words", None)
         if words:
             for word in words:
@@ -1207,7 +1207,7 @@ def _build_segments(total_duration, durations, lines, fallback_duration):
             clamped = max(MIN_SEGMENT_SEC, min(MAX_SEGMENT_SEC, requested))
             if abs(clamped - requested) > 0.001:
                 notes.append(
-                    f"segment {index}: {requested:.2f}s is outside the "
+                    f"clip {index + 1}: {requested:.2f}s is outside the "
                     f"{MIN_SEGMENT_SEC:g}-{MAX_SEGMENT_SEC:g}s rule -> clamped to {clamped:.2f}s"
                 )
         else:
@@ -1228,7 +1228,7 @@ def _build_segments(total_duration, durations, lines, fallback_duration):
         spans[-1] = (prev_start, tail_end)
         notes.append(
             f"final tail of {tail_end - tail_start:.2f}s was shorter than "
-            f"{MIN_SEGMENT_SEC:g}s -> merged into the previous segment"
+            f"{MIN_SEGMENT_SEC:g}s -> merged into the previous clip"
         )
 
     if len(durations) > len(spans):
@@ -1281,18 +1281,18 @@ def _lyrics_sheet(data):
             " FULL LYRICS - mapped onto the song timeline",
             bar,
             f" Source   : {data.get('lyric_source', 'custom_lyrics')}",
-            f" Duration : {_fmt_time(total)}   Segments: {len(segments)}   Cards: {len(segments) + 1}",
+            f" Duration : {_fmt_time(total)}   Clips: {len(segments)}   Cards: {len(segments) + 1}",
             f" Words    : {words} across {sum(1 for s in segments if s.get('lyrics') != INSTRUMENTAL)} "
-            f"singing segment(s)"
+            "clip(s) with words"
             + (f", from {len(transcript)} timed tokens" if transcript else ""),
             bar, ""]
 
     for seg in segments:
-        rows.append(f"[{seg['segment_index']:03d}]  {_fmt_time(seg['start_time'])} - "
+        rows.append(f"[{seg['segment_index'] + 1:03d}]  {_fmt_time(seg['start_time'])} - "
                     f"{_fmt_time(seg['end_time'])}   ({seg['duration']:.2f}s)")
         text = seg.get("lyrics", "")
         if text == INSTRUMENTAL:
-            rows.append("       (instrumental - no vocals in this segment)")
+            rows.append("       (instrumental - no vocals in this clip)")
         else:
             for line in _wrap(text, 68, 0).split("\n"):
                 rows.append("       " + line)
@@ -1314,20 +1314,20 @@ def _timeline_table(data, title, approved, notes, hint_lines):
         bar,
         f" Song file : {os.path.basename(str(data.get('audio_path', 'n/a')))}",
         f" Duration  : {_fmt_time(total)}  ({total:.2f} s)",
-        f" Segments  : {len(segments)}   ->  storyboard cards needed: {len(segments) + 1}",
-        f" Rule      : every segment must be {MIN_SEGMENT_SEC:g}-{MAX_SEGMENT_SEC:g} s",
+        f" Clips     : {len(segments)}   ->  storyboard cards needed: {len(segments) + 1}",
+        f" Rule      : every clip must be {MIN_SEGMENT_SEC:g}-{MAX_SEGMENT_SEC:g} s",
         _music_summary(data.get("music")),
         f" Style     : {data.get('style_preset', '-')}",
         f" Applied   : {_wrap(data.get('global_prompt') or '(none)', 58, 13)}",
         f" Lyrics    : {data.get('lyric_source', 'custom_lyrics')}"
-        f"   ({sum(1 for s in segments if s.get('lyrics') != INSTRUMENTAL)}/{len(segments)} segments with words)",
+        f"   ({sum(1 for s in segments if s.get('lyrics') != INSTRUMENTAL)}/{len(segments)} clips with words)",
         "-" * 78,
-        " IDX   START      END        DUR      LYRICS",
+        " CLIP  START      END        DUR      LYRICS",
     ]
     for seg in segments:
         flag = " " if MIN_SEGMENT_SEC - 0.01 <= seg["duration"] <= MAX_SEGMENT_SEC + 0.01 else "!"
         rows.append(
-            f" {seg['segment_index']:03d}{flag} {_fmt_time(seg['start_time'])}   "
+            f" {seg['segment_index'] + 1:03d}{flag} {_fmt_time(seg['start_time'])}   "
             f"{_fmt_time(seg['end_time'])}   {seg['duration']:5.2f}s   {_wrap(seg['lyrics'], 44, 46)}"
         )
 
@@ -1693,7 +1693,7 @@ class StoryboardProjectSave:
         report = (f"SAVED RUN  {os.path.basename(run_dir)}\n"
                   f"run id : {run_id}   ({'APPROVED' if approved else 'not approved yet'})\n"
                   f"{path}\n"
-                  f"{len(segments)} segments, {data.get('card_count', len(segments) + 1)} cards, "
+                  f"{len(segments)} clips, {data.get('card_count', len(segments) + 1)} cards, "
                   f"lyrics from {data.get('lyric_source', 'custom_lyrics')}.\n"
                   f"Style: {data.get('style_preset', '-')}\n"
                   f"{len(data.get('prompt_list') or [])} card prompts stored.\n"
@@ -1774,7 +1774,7 @@ class StoryboardProjectLoad:
         state = "APPROVED" if data.get("approved", True) else "not approved in Part 1"
         report = (f"LOADED RUN  {os.path.basename(run_dir)}\n"
                   f"run id : {data.get('run_id', '-')}   ({state})\n"
-                  f"{_fmt_time(float(data.get('total_duration', 0.0)))} song, {len(segments)} segments, "
+                  f"{_fmt_time(float(data.get('total_duration', 0.0)))} song, {len(segments)} clips, "
                   f"{data.get('card_count', len(segments) + 1)} cards.\n"
                   f"Style: {data.get('style_preset', '-')}\n"
                   f"{len(prompts)} card prompts, {len(motions)} motion prompts.\n"
@@ -1888,9 +1888,9 @@ class MusicVideoStatus:
             with_words = sum(1 for s in segments if s.get("lyrics") != INSTRUMENTAL)
             rows += [
                 f" Run     : {os.path.basename(run_dir) if run_dir else '(not saved yet)'}",
-                f" Song    : {_fmt_time(total)} ({total:.2f}s) -> {len(segments)} segments, {required} cards",
+                f" Song    : {_fmt_time(total)} ({total:.2f}s) -> {len(segments)} clips, {required} cards",
                 f" Lyrics  : {data.get('lyric_source', 'custom_lyrics')}  "
-                f"({with_words}/{len(segments)} segments with words)",
+                f"({with_words}/{len(segments)} clips with words)",
             ]
         else:
             rows.append(" Run     : (waiting for the song to be analysed)")
@@ -1898,13 +1898,13 @@ class MusicVideoStatus:
 
         rows.append("-" * 78)
         rows.append(f" {mark(1)} STEP 1  Song timeline    "
-                    + (f"{len(segments)} segments mapped" if data else "not analysed yet"))
+                    + (f"{len(segments)} clips mapped" if data else "not analysed yet"))
         rows.append(f" {mark(2)} STEP 2  Storyboard deck  {cards}/{required} cards   "
                     f"[{self._bar(cards, required)}]" if required else
                     f" {mark(2)} STEP 2  Storyboard deck  waiting")
-        rows.append(f" {mark(3)} STEP 3  Video segments   {clips}/{len(segments)} clips  "
+        rows.append(f" {mark(3)} STEP 3  Video clips      {clips}/{len(segments)} clips  "
                     f"[{self._bar(clips, len(segments))}]" if segments else
-                    f" {mark(3)} STEP 3  Video segments   waiting")
+                    f" {mark(3)} STEP 3  Video clips      waiting")
         rows.append(f" {mark(4)} STEP 4  Final video      "
                     + (f"built -> {output_filename}" if final_done else "not built yet"))
         rows.append("-" * 78)
@@ -1922,13 +1922,13 @@ class MusicVideoStatus:
             missing = len(segments) - clips
             queues = -(-missing // 4)   # the render nodes' default batch
             rows += [" All cards are rendered. Flip 'approve_cards' on if you have not yet.",
-                     f" NEXT: {missing} video segment(s) still to render.",
+                     f" NEXT: {missing} video clip(s) still to render.",
                      "       MiniMax H3 with --cache-none renders them all in one queue.",
-                     f"       Otherwise a queue renders 4 (segments_per_queue), so set the",
+                     f"       Otherwise a queue renders 4 (clips_per_queue), so set the",
                      f"       Queue batch count to ~{queues} and queue once -",
                      "       finished clips are skipped, extra queues just do nothing."]
         elif step == 4:
-            rows += [" NEXT: every segment is rendered. Queue once more to stitch them",
+            rows += [" NEXT: every clip is rendered. Queue once more to stitch them",
                      "       together with the song into the final video."]
         else:
             rows += [f" DONE: {final_path}"]
@@ -1936,11 +1936,11 @@ class MusicVideoStatus:
         rows += ["-" * 78,
                  " RERUN A STEP: flip 'force_rerun' (top toggle) on that node, queue, flip it off.",
                  "   step 1 -> Audio Lyrics Segmenter    re-transcribe / re-split the song",
-                 "   step 1 -> Song Timeline Review      re-apply segment retiming",
+                 "   step 1 -> Song Timeline Review      re-apply clip retiming",
                  "   step 2 -> Storyboard Prompt Gen     rebuild every card prompt",
                  "   step 2 -> Card Batch Prompter       re-render the current card",
-                 "   step 3 -> Keyframe Pair Batcher     re-render the current segment",
-                 "   step 4 -> Video Segment Stitcher    rebuild the final video",
+                 "   step 3 -> Keyframe Pair Batcher     re-render the current clip",
+                 "   step 4 -> Join clips                rebuild the final video",
                  _gap_credit(), bar]
 
         status = "\n".join(rows)
@@ -2086,7 +2086,7 @@ class StoryboardCardLoader:
                  "=" * 78,
                  f" Folder   : {folder}",
                  f" Rendered : {len(usable)}/{required} cards",
-                 f" Segments : {len(segments)} video clips (card i -> card i+1)"]
+                 f" Clips    : {len(segments)} video clips (card i -> card i+1)"]
         if stale:
             lines.append(f" NOTE     : ignoring {len(stale)} leftover card(s) {stale[:6]} from a longer run."
                          " Change 'project_name' for a fresh deck.")
@@ -2385,7 +2385,7 @@ class AudioLyricsSegmenter(ForceRerunMixin):
                     edges[k] = beat
             boundaries = edges[1:-1]
             if snapped:
-                _safe_print(f"[AudioLyricsSegmenter] {snapped}/{num_segments - 1} segment "
+                _safe_print(f"[AudioLyricsSegmenter] {snapped}/{num_segments - 1} clip "
                             f"cuts snapped onto the beat grid ({music['tempo']:.0f} BPM).")
 
         edges = [0.0] + list(boundaries) + [total_duration]
@@ -2410,7 +2410,7 @@ class AudioLyricsSegmenter(ForceRerunMixin):
                 _assign_transcript_to_segments(transcript, segments)
                 sung = sum(1 for s in segments if s["lyrics"] != INSTRUMENTAL)
                 _safe_print(f"[AudioLyricsSegmenter] {backend}: {len(transcript)} timed lyric tokens "
-                            f"-> {sung}/{len(segments)} segments have words.")
+                            f"-> {sung}/{len(segments)} clips have words.")
             elif backend:
                 _safe_print("[AudioLyricsSegmenter] Transcription found no words - the track may be "
                             "purely instrumental. Using 'custom_lyrics' instead.")
@@ -2422,7 +2422,7 @@ class AudioLyricsSegmenter(ForceRerunMixin):
             for seg, text in zip(segments, _distribute_lyrics(lines, num_segments)):
                 seg["lyrics"] = text
             _safe_print(f"[AudioLyricsSegmenter] Using custom_lyrics: {len(lines)} lines spread "
-                        f"across {num_segments} segments.")
+                        f"across {num_segments} clips.")
 
         if music:
             _annotate_segments_with_music_structure(segments, music, total_duration)
@@ -2476,7 +2476,7 @@ class SongTimelineReview(ForceRerunMixin):
                 "segment_durations": ("STRING", {
                     "multiline": True,
                     "default": "",
-                    "placeholder": "Leave empty for the automatic even split.\nOr retime per segment, e.g.  6, 6, 8, 5.5, 10",
+                    "placeholder": "Leave empty for the automatic even split.\nOr retime per clip, e.g.  6, 6, 8, 5.5, 10",
                 }),
                 "style_preset": (list(STYLE_PRESETS.keys()), {"default": "Cinematic film"}),
                 "style_description": ("STRING", {
@@ -2495,7 +2495,7 @@ class SongTimelineReview(ForceRerunMixin):
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Step 1 checkpoint: review the song-to-timeline mapping, optionally retime "
-                   "segments, then approve to let the storyboard step run.")
+                   "clips, then approve to let the storyboard step run.")
 
     def review_timeline(self, storyboard_data, approve_timeline, segment_durations="",
                         style_preset="Cinematic film", style_description="", force_rerun=False):
@@ -2532,10 +2532,10 @@ class SongTimelineReview(ForceRerunMixin):
             data["retimed"] = True
 
         segments = data.get("segments", [])
-        out_of_range = [s["segment_index"] for s in segments
+        out_of_range = [s["segment_index"] + 1 for s in segments
                         if not (MIN_SEGMENT_SEC - 0.01 <= s["duration"] <= MAX_SEGMENT_SEC + 0.01)]
         if out_of_range:
-            notes.append(f"segments marked '!' are outside the {MIN_SEGMENT_SEC:g}-{MAX_SEGMENT_SEC:g}s rule: {out_of_range}")
+            notes.append(f"clips marked '!' are outside the {MIN_SEGMENT_SEC:g}-{MAX_SEGMENT_SEC:g}s rule: {out_of_range}")
 
         # Rides along to StoryboardProjectSave, which writes a rewritable draft run
         # while this is false and a permanent timestamped run once it is true.
@@ -2550,7 +2550,7 @@ class SongTimelineReview(ForceRerunMixin):
             ]
         else:
             hints = [
-                " HOW TO RETIME : type per-segment seconds into 'segment_durations',",
+                " HOW TO RETIME : type per-clip seconds into 'clip_durations',",
                 "                 e.g.  6, 6, 8, 5.5, 10   (anything left off keeps the auto length)",
                 " This queue IS saved - Part 2 can open it right away. Every queue writes",
                 " its own run folder, so nothing you have already made is overwritten.",
@@ -2616,14 +2616,14 @@ class StoryboardCardReview(ForceRerunMixin):
             f" STEP 2 - STORYBOARD CARD REVIEW   [ {status} ]",
             bar,
             f" Cards rendered : {rendered}",
-            f" Cards required : {required}   ({len(segments)} segments + 1 closing frame)",
-            f" Video segments : {len(segments)}  (each pairs card i -> card i+1)",
+            f" Cards required : {required}   ({len(segments)} clips + 1 closing frame)",
+            f" Video clips    : {len(segments)}  (each pairs card i -> card i+1)",
             "-" * 78,
         ]
 
         if rendered < required:
             rows.append(f" WARNING: {required - rendered} card(s) missing. The last card would be reused,")
-            rows.append("          so those segments will not move. Render the rest before approving.")
+            rows.append("          so those clips will not move. Render the rest before approving.")
         elif rendered > required:
             rows.append(f" NOTE: {rendered - required} extra card(s) in the batch; the surplus is ignored.")
         else:
@@ -4559,7 +4559,7 @@ def _card_sheet(segments, card_count, prompts, notes):
     This is how you check that a card really represents its part of the song."""
     bar = "=" * 78
     rows = [bar, " STORYBOARD CARDS - lyric -> visual reading -> prompt", bar,
-            f" {card_count} cards for {len(segments)} segments", bar, ""]
+            f" {card_count} cards for {len(segments)} clips", bar, ""]
     for i in range(card_count):
         finale = i >= len(segments)
         seg = segments[-1] if finale else segments[i]
@@ -5103,7 +5103,7 @@ def _json_source_rows(data, raw="", title="STORYBOARD SOURCE - the JSON this nod
                 f"   project '{data.get('project_name', '-')}'")
     rows.append(f" song      : {data.get('audio_path', '-')}")
     rows.append(f" timeline  : {_fmt_time(float(data.get('total_duration', 0.0) or 0.0))}"
-                f"   {len(data.get('segments', []))} segments"
+                f"   {len(data.get('segments', []))} clips"
                 f"   {data.get('card_count', '?')} cards"
                 f"   lyrics from {data.get('lyric_source', '-')}")
     if raw:
@@ -5706,7 +5706,7 @@ class StoryboardCardSelector:
         segments = data.get("segments", [])
         if idx < len(segments):
             lyrics = segments[idx]["lyrics"]
-            info = f"Card {idx} (Start of Segment {idx} at {segments[idx]['start_time']}s)"
+            info = f"Card {idx} (Start of clip {idx + 1} at {segments[idx]['start_time']}s)"
         else:
             lyrics = segments[-1]["lyrics"] if segments else ""
             info = f"Card {idx} (Final End Frame at {data.get('total_duration', 0)}s)"
@@ -5775,7 +5775,7 @@ class KeyframePairBatcher(ForceRerunMixin):
         bar = "=" * 78
         rows = [
             bar,
-            f" FEEDING LTX 2.5   segment {idx + 1} of {total}",
+            f" FEEDING LTX 2.5   clip {idx + 1} of {total}",
             bar,
             f" Timecode  : {_fmt_time(seg.get('start_time', 0))} -> {_fmt_time(seg.get('end_time', 0))}",
             f" Length    : {duration:.2f}s  ->  LTX duration {duration_int}s",
@@ -5791,18 +5791,18 @@ class KeyframePairBatcher(ForceRerunMixin):
         if segment_index != idx:
             # Clamped. Queueing again now just re-renders the last segment on top
             # of itself, which reads exactly like "it stopped after one segment".
-            rows.append(f" *** segment_index is {segment_index}, but this project only has "
-                        f"{total} segment(s). ***")
-            rows.append(f" Re-rendering segment {idx} again. Set segment_index back to 0 "
+            rows.append(f" *** clip_index is {segment_index}, but this project only has "
+                        f"{total} clip(s). ***")
+            rows.append(f" Re-rendering clip {idx + 1} again. Set clip_index back to 0 "
                         f"and use a Queue")
             rows.append(f" batch count of {total} to render the song once, start to finish.")
         elif is_last:
-            rows.append(f" This is the LAST segment ({total} of {total}).")
+            rows.append(f" This is the LAST clip ({total} of {total}).")
         else:
             remaining = total - (idx + 1)
-            rows.append(f" {remaining} segment(s) still to render after this one.")
-            rows.append(f" Set the Queue batch count to {total} and queue ONCE - 'segment_index'")
-            rows.append(" steps itself. Queueing with a batch count of 1 renders only this segment,")
+            rows.append(f" {remaining} clip(s) still to render after this one.")
+            rows.append(f" Set the Queue batch count to {total} and queue ONCE - 'clip_index'")
+            rows.append(" steps itself. Queueing with a batch count of 1 renders only this clip,")
             rows.append(" and the final video would then be this clip alone.")
         rows.append(bar)
         info = "\n".join(rows)
@@ -5869,7 +5869,7 @@ class SegmentNowRendering:
     FUNCTION = "announce"
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
-    DESCRIPTION = "Announces the segment now being rendered; passes its two cards through."
+    DESCRIPTION = "Announces the clip now being rendered; passes its two cards through."
 
     def announce(self, start_image, end_image, info, after=None, board="",
                  frames_ready=None):
@@ -6056,7 +6056,7 @@ class SegmentTable(ForceRerunMixin):
                 "animation_prompts": ("STRING", {"forceInput": True}),
                 "fps": ("INT", {"default": 24, "min": 1, "max": 120,
                                 "tooltip": "Only used to show the frame count each "
-                                           "segment will render to."}),
+                                           "clip will render to."}),
             }
         }
 
@@ -6065,7 +6065,7 @@ class SegmentTable(ForceRerunMixin):
     FUNCTION = "build_table"
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
-    DESCRIPTION = ("Shows every segment with its first/last card, its prompt and its "
+    DESCRIPTION = ("Shows every clip with its first/last card, its prompt and its "
                    "rendered clip. Queue it any time; it only reads the run folder.")
 
     @classmethod
@@ -6091,9 +6091,9 @@ class SegmentTable(ForceRerunMixin):
         rendered = sum(1 for r in rows if r["status"] == "done")
 
         bar = "=" * 78
-        lines = [bar, " SEGMENT TABLE", bar,
+        lines = [bar, " CLIP TABLE", bar,
                  f" Run      : {os.path.basename(run_dir or '(none)')}",
-                 f" Segments : {len(rows)}   cards {deck}   rendered {rendered}/{len(rows)}",
+                 f" Clips    : {len(rows)}   cards {deck}   rendered {rendered}/{len(rows)}",
                  bar,
                  " SEG   TIME                  CARDS      CLIP"]
         for r in rows:
@@ -6104,12 +6104,12 @@ class SegmentTable(ForceRerunMixin):
             shown = ", ".join(str(m) for m in missing[:14]) + (", ..." if len(missing) > 14 else "")
             lines += ["-" * 78, f" Still to render: {shown}"]
         else:
-            lines += ["-" * 78, " Every segment is rendered - the stitcher can build the final cut."]
+            lines += ["-" * 78, " Every clip is rendered - the stitcher can build the final cut."]
         lines.append(bar)
         report = "\n".join(lines)
-        _safe_print(f"[SegmentTable] {rendered}/{len(rows)} segment(s) rendered.")
+        _safe_print(f"[SegmentTable] {rendered}/{len(rows)} clip(s) rendered.")
 
-        board = {"kind": "plan", "engine": "segment table",
+        board = {"kind": "plan", "engine": "clip table",
                  "run": os.path.basename(run_dir or ""),
                  "total": len(rows), "batch": 0,
                  "done": rendered, "remaining": len(rows) - rendered, "rows": rows}
@@ -6162,15 +6162,15 @@ class LTXSegmentsRender(ForceRerunMixin):
                 "fps": ("INT", {"default": 24, "min": 8, "max": 60}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xffffffffffffffff,
                                  "control_after_generate": False,
-                                 "tooltip": "Segment i renders with seed + i, so one seed drives the whole song reproducibly."}),
+                                 "tooltip": "Clip i renders with seed + i, so one seed drives the whole song reproducibly."}),
                 "end_guide_strength": ("FLOAT", {
                     "default": 0.7, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "How hard each clip is pulled onto the NEXT card. 0.7 matches "
                                "the official LTX 2.5 first/last-frame workflow, which pins "
-                               "BOTH ends at 0.7, and is what makes segments join seamlessly: "
+                               "BOTH ends at 0.7, and is what makes clips join seamlessly: "
                                "clip i actually arrives at card i+1, which is exactly where "
                                "clip i+1 begins. Lowering it lets the clip drift away from "
-                               "that card, so every segment boundary becomes a visible CUT. "
+                               "that card, so every clip boundary becomes a visible CUT. "
                                "Raise toward 1.0 only if you want a dissolve between cards.",
                 }),
                 "negative_prompt": ("STRING", {
@@ -6187,7 +6187,7 @@ class LTXSegmentsRender(ForceRerunMixin):
                 "img_compression": ("INT", {"default": 18, "min": 0, "max": 50}),
                 "segments_per_queue": ("INT", {
                     "default": 4, "min": 1, "max": 999,
-                    "tooltip": "How many segments to render in ONE queue. ComfyUI keeps every "
+                    "tooltip": "How many clips to render in ONE queue. ComfyUI keeps every "
                                "node's output alive until the queue ends, and a single decoded "
                                "clip is over a gigabyte, so expanding a whole song at once "
                                "exhausts memory and OOMs. Render a few at a time and queue "
@@ -6197,8 +6197,8 @@ class LTXSegmentsRender(ForceRerunMixin):
                 "resume": ("BOOLEAN", {
                     "default": True,
                     "label_on": "skip clips already rendered",
-                    "label_off": "re-render every segment",
-                    "tooltip": "Skips any segment whose clip is already in the run's clips "
+                    "label_off": "re-render every clip",
+                    "tooltip": "Skips any clip that is already in the run's clips "
                                "folder, so queueing again continues the song instead of "
                                "starting over.",
                 }),
@@ -6206,11 +6206,11 @@ class LTXSegmentsRender(ForceRerunMixin):
                     "default": True,
                     "label_on": "start each clip on the previous clip's real last frame",
                     "label_off": "start each clip on its card",
-                    "tooltip": "ON: segment i+1 begins from the exact frame segment i's "
-                               "clip ends on (saved beside the clip, so it also works "
+                    "tooltip": "ON: each clip begins from the exact frame the previous "
+                               "video ends on (saved beside it, so it also works "
                                "across queues), while its card stays the target the clip "
                                "moves toward - boundaries become seamless: 1-2, 2-3, 3-4 "
-                               "flow as one take. OFF: every segment starts on its card "
+                               "flow as one take. OFF: every clip starts on its card "
                                "image; the previous clip only ends NEAR that card, so "
                                "each boundary shows a small jump.",
                 }),
@@ -6221,12 +6221,12 @@ class LTXSegmentsRender(ForceRerunMixin):
     RETURN_NAMES = ("SEGMENTS_DONE", "RENDER_PLAN", "SEGMENT_COUNT")
     FUNCTION = "render_segments"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
-    DESCRIPTION = ("Expands into one complete LTX 2.5 chain per segment, rendering "
-                   "segments_per_queue segments per queue and skipping clips already on "
+    DESCRIPTION = ("Expands into one complete LTX 2.5 chain per clip, rendering "
+                   "clips_per_queue clips per queue and skipping clips already on "
                    "disk - queue again to continue the song. Rendering everything in one "
-                   "queue runs the machine out of memory. SEGMENTS_DONE fires after the "
+                   "queue runs the machine out of memory. CLIPS_DONE fires after the "
                    "last clip of the batch is saved - wire it to the stitcher's "
-                   "after_segments.")
+                   "after_clips.")
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -6244,7 +6244,7 @@ class LTXSegmentsRender(ForceRerunMixin):
         segments = data.get("segments", [])
         prompts = json.loads(animation_prompts)
         if not segments:
-            raise ValueError("The storyboard has no segments - run Part 1 first.")
+            raise ValueError("The storyboard has no clips - run Part 1 first.")
         if images.shape[0] < 2:
             raise ValueError(f"Need at least 2 cards for first/last-frame video, "
                              f"got {images.shape[0]}. Render the deck in Part 2 first.")
@@ -6275,7 +6275,7 @@ class LTXSegmentsRender(ForceRerunMixin):
             # plainly that this is the setting that can run out of memory.
             batch = pending
             _safe_print("[LTXSegmentsRender] resume is OFF: rendering all "
-                        f"{len(batch)} segment(s) in this single queue. This is the "
+                        f"{len(batch)} clip(s) in this single queue. This is the "
                         "setting that runs out of memory on a long song - turn resume "
                         "back on (and delete the clips you want redone) to render in "
                         "bounded batches instead.")
@@ -6284,12 +6284,12 @@ class LTXSegmentsRender(ForceRerunMixin):
         if not batch:
             done = "\n".join([
                 "=" * 78,
-                f" ALL {len(wanted)} SEGMENTS ARE ALREADY RENDERED",
+                f" ALL {len(wanted)} CLIPS ARE ALREADY RENDERED",
                 "=" * 78,
                 f" Clips : {clips_dir or '(no run_dir)'}",
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
-                " to redo all of them, switch 'resume' to 're-render every segment'.",
+                " to redo all of them, switch 'resume' to 're-render every clip'.",
                 "=" * 78])
             _safe_print(done)
             # Still send the board: finishing a song must not blank the table.
@@ -6300,7 +6300,7 @@ class LTXSegmentsRender(ForceRerunMixin):
                         "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
                                             budget=VIDEO_PROMPT_BUDGETS["LTX 2.5"])}
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
-                    "result": ("all segments already rendered", done, 0)}
+                    "result": ("all clips already rendered", done, 0)}
 
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", id="neg", text=negative_prompt, clip=clip)
@@ -6336,18 +6336,18 @@ class LTXSegmentsRender(ForceRerunMixin):
             # handoff PNG across queues - and the card stays the target the
             # clip moves toward: 1-2, 2-3, 3-4 flow as one take.
             start_src = images[a:a + 1]
-            start_desc = f"card {a}" + (f" (shared with segment {i})" if i > 0 else "")
+            start_desc = f"card {a}" + (f" (shared with clip {i})" if i > 0 else "")
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
-                    start_desc = (f"segment {i}'s actual final frame "
+                    start_desc = (f"clip {i}'s actual final frame "
                                   f"(seamless chain, card {a} as reference)")
                 else:
                     prev_seg_idx = int(wanted[i - 1].get("segment_index", i - 1))
                     loaded = _load_handoff(run_dir, prev_seg_idx)
                     if loaded is not None:
                         start_src = loaded
-                        start_desc = (f"segment {i}'s final frame from disk "
+                        start_desc = (f"clip {i}'s final frame from disk "
                                       f"(seamless chain, card {a} as reference)")
 
             # The banner heads the segment's image path AND is chained behind the
@@ -6355,7 +6355,7 @@ class LTXSegmentsRender(ForceRerunMixin):
             # starts: the canvas always names the segment in progress.
             banner_text = (
                 "=" * 62 + "\n"
-                f" NOW RENDERING   segment {i + 1} of {len(wanted)}\n"
+                f" NOW RENDERING   clip {i + 1} of {len(wanted)}\n"
                 + "=" * 62 + "\n"
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames)\n"
@@ -6494,7 +6494,7 @@ class LTXSegmentsRender(ForceRerunMixin):
             first_banner.set_input("after", gather.out(0))
             _safe_print(f"[LTXSegmentsRender] Encoding {len(positives)} prompt(s) + the "
                         f"negative in one pass before sampling, so Gemma and the "
-                        f"transformer swap once instead of once per segment.")
+                        f"transformer swap once instead of once per clip.")
 
         # ------------------------------------------------------------------
         # Load and show the frames BEFORE anything renders.
@@ -6533,17 +6533,17 @@ class LTXSegmentsRender(ForceRerunMixin):
             first_banner.set_input("frames_ready", pair_preview.out(0))
             _safe_print(f"[LTXSegmentsRender] Loading the {len(batch) * 2} first/last frame(s) "
                         f"for this queue up front - they are previewed before the first "
-                        f"segment is sampled.")
+                        f"clip is sampled.")
 
         bar = "=" * 78
         plan = "\n".join(
             _json_source_rows(data, raw=storyboard_data,
-                              title="SEGMENT RENDER - the JSON this video is cut to")
+                              title="CLIP RENDER - the JSON this video is cut to")
             + [f" Deck: {deck} cards   Canvas: {width}x{height}@{fps}fps   "
                f"end guide {end_guide_strength:.2f}",
                f" Clips -> {os.path.join(run_dir, 'clips')}",
                bar,
-               f" RENDERING {len(batch)} SEGMENT(S) IN THIS QUEUE"
+               f" RENDERING {len(batch)} CLIP(S) IN THIS QUEUE"
                f"   (song has {len(wanted)}; {len(already)} already on disk, "
                f"{remaining_after} still to go)",
                bar]
@@ -6556,16 +6556,16 @@ class LTXSegmentsRender(ForceRerunMixin):
                      f" action and the continuity clause; decorative style sentences were dropped.")
         if remaining_after:
             more = -(-remaining_after // max(1, int(segments_per_queue)))   # ceil
-            plan += (f"\n {remaining_after} segment(s) still to render after this queue.\n"
+            plan += (f"\n {remaining_after} clip(s) still to render after this queue.\n"
                      f" Set the Queue batch count to {more} and queue once - each run picks up "
                      f"where the last\n one stopped, because finished clips are skipped.\n"
-                     f" segments_per_queue={segments_per_queue} is what bounds the memory a single "
+                     f" clips_per_queue={segments_per_queue} is what bounds the memory a single "
                      f"queue needs: lower it\n if you still hit an out-of-memory error, raise it "
                      f"only if you have memory to spare.")
         else:
             plan += "\n This queue finishes the song - the stitcher can build the final cut next."
         if len(segments) > len(wanted):
-            plan += f"\n max_segments capped this at {len(wanted)} of {len(segments)} segments."
+            plan += f"\n max_clips capped this at {len(wanted)} of {len(segments)} clips."
         plan += "\n" + bar
         _safe_print(plan)
 
@@ -6626,7 +6626,8 @@ def _clip_numbers(text, total, field):
             raise ValueError(f"{field}: '{part}' is not a clip number. Write for example 4, 7-9.")
         low, high = int(match[1]), int(match[2] or match[1])
         if not 1 <= low <= high <= total:
-            raise ValueError(f"{field}: '{part}' is outside this song's clips, 1 to {total}.")
+            raise ValueError(f"{field}: '{part}' is outside this song's clips. They count from "
+                             f"1 to {total}, as in the timeline and the clip table.")
         out += range(low - 1, high)
     return out
 
@@ -6634,7 +6635,8 @@ def _clip_numbers(text, total, field):
 def _reference_choices(singing_clips, reference_clips, segments):
     """
     {segment index: {"words", "action"}} for the clips that render with ref2va.
-    No words means a clip that only uses the reference pictures.
+    No words means a clip that only uses the reference pictures, which is also what
+    a singing clip becomes when the timeline has no words for it.
     """
     total = len(segments)
     chosen = {i: {"words": "", "action": ""}
@@ -6652,17 +6654,11 @@ def _reference_choices(singing_clips, reference_clips, segments):
             old = singing.get(i, {"words": "", "action": ""})
             singing[i] = {"words": words or old["words"],
                           "action": " ".join(action.split()) or old["action"]}
-    silent = []
     for i, choice in singing.items():
         if not choice["words"]:
+            # Nothing to sing in this part of the song: it stays a reference clip.
             lyric = " ".join(str(segments[i].get("lyrics") or "").split())
-            if not lyric or lyric == INSTRUMENTAL:
-                silent.append(str(i + 1))
-            choice["words"] = lyric
-    if silent:
-        raise ValueError(f"singing_clips: the timeline has no words for clip {', '.join(silent)}. "
-                         f"Write them on a line of their own, e.g. {silent[0]}: the words sung, "
-                         "or move the clip to reference_clips.")
+            choice["words"] = "" if lyric == INSTRUMENTAL else lyric
     return {**chosen, **singing}
 
 
@@ -6789,7 +6785,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     Clips named in `singing_clips` or `reference_clips` take the ref2va model
     instead: reference pictures and the start frame, no end card, and for singing
     the song itself locked into the latent, which is what the lips follow. The two
-    models do not fit in memory together, so one queue only renders clips of one
+    models are about 40 GB each at full precision, so one queue only renders clips of one
     kind and stops where the kind changes.
 
     There is deliberately no negative prompt: MiniMax H3 is guidance-free, the
@@ -6816,7 +6812,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 "fps": ("INT", {"default": 24, "min": 8, "max": 60}),
                 "seed": ("INT", {"default": 42, "min": 0, "max": 0xffffffffffffffff,
                                  "control_after_generate": False,
-                                 "tooltip": "Segment i renders with seed + i, so one seed "
+                                 "tooltip": "Clip i renders with seed + i, so one seed "
                                             "drives the whole song reproducibly."}),
                 "steps": ("INT", {"default": 20, "min": 1, "max": 100,
                                   "tooltip": "20 is the reference setting for MiniMax H3."}),
@@ -6831,7 +6827,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             "optional": {
                 "segments_per_queue": ("INT", {
                     "default": 0, "min": 0, "max": 999,
-                    "tooltip": "How many segments to render in ONE queue. H3 is loaded again "
+                    "tooltip": "How many clips to render in ONE queue. H3 is loaded again "
                                "for every queue. 0 = automatic: the whole song when ComfyUI "
                                "runs with --cache-none, otherwise 4, because the other cache "
                                "modes can keep every decoded clip (about a gigabyte each) in "
@@ -6841,8 +6837,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 "resume": ("BOOLEAN", {
                     "default": True,
                     "label_on": "skip clips already rendered",
-                    "label_off": "re-render every segment",
-                    "tooltip": "Skips any segment whose clip is already in the run's clips "
+                    "label_off": "re-render every clip",
+                    "tooltip": "Skips any clip that is already in the run's clips "
                                "folder, so queueing again continues the song instead of "
                                "starting over.",
                 }),
@@ -6850,11 +6846,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "default": True,
                     "label_on": "start each clip on the previous clip's real last frame",
                     "label_off": "start each clip on its card",
-                    "tooltip": "ON: segment i+1 begins from the exact frame segment i's "
-                               "clip ends on (saved beside the clip, so it also works "
+                    "tooltip": "ON: each clip begins from the exact frame the previous "
+                               "video ends on (saved beside it, so it also works "
                                "across queues), while its card stays the target the clip "
                                "moves toward - boundaries become seamless: 1-2, 2-3, 3-4 "
-                               "flow as one take. OFF: every segment starts on its card "
+                               "flow as one take. OFF: every clip starts on its card "
                                "image; the previous clip only ends NEAR that card, so "
                                "each boundary shows a small jump.",
                 }),
@@ -6862,7 +6858,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "default": True,
                     "label_on": "also save each clip untrimmed",
                     "label_off": "save only the trimmed clips",
-                    "tooltip": "H3 renders more frames than a segment needs, and the extra "
+                    "tooltip": "H3 renders more frames than a clip needs, and the extra "
                                "ones are cut off. ON: the whole clip, with H3's own sound, "
                                "is also saved in the run's clips_untrimmed folder, as spare "
                                "footage for editing by hand. The final video never uses it.",
@@ -6871,8 +6867,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "default": "", "multiline": True,
                     "placeholder": "singing clips, e.g. 4, 7-9",
                     "tooltip": "Clips where the singer sings on camera, by their number in the "
-                               "segment table: 4, 7-9. They render with ref_model, locked to "
-                               "their part of the song. The words come from the timeline. To "
+                               "clip table: 4, 7-9. They render with ref_model, locked to "
+                               "their part of the song. The words come from the timeline; a clip "
+                               "without words there becomes a reference clip. To "
                                "correct them, give the clip its own line, and add what happens "
                                "after a | if you like:\n"
                                "7: Your children have their own front doors. | She lifts her "
@@ -6901,11 +6898,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     RETURN_NAMES = ("SEGMENTS_DONE", "RENDER_PLAN", "SEGMENT_COUNT")
     FUNCTION = "render_segments"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
-    DESCRIPTION = ("Expands into one complete MiniMax H3 chain per segment, rendering "
-                   "segments_per_queue segments per queue and skipping clips already on "
-                   "disk - queue again to continue the song. SEGMENTS_DONE fires after "
+    DESCRIPTION = ("Expands into one complete MiniMax H3 chain per clip, rendering "
+                   "clips_per_queue clips per queue and skipping clips already on "
+                   "disk - queue again to continue the song. CLIPS_DONE fires after "
                    "the last clip of the batch is saved - wire it to the stitcher's "
-                   "after_segments.")
+                   "after_clips.")
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -6980,7 +6977,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         segments = data.get("segments", [])
         prompts = json.loads(animation_prompts)
         if not segments:
-            raise ValueError("The storyboard has no segments - run Part 1 first.")
+            raise ValueError("The storyboard has no clips - run Part 1 first.")
         if images.shape[0] < 2:
             raise ValueError(f"Need at least 2 cards for first/last-frame video, "
                              f"got {images.shape[0]}. Render the deck in Part 2 first.")
@@ -7003,7 +7000,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # See LTXSegmentsRender: batching a full re-render would never finish.
             batch = pending
             _safe_print("[MiniMaxSegmentsRender] resume is OFF: rendering all "
-                        f"{len(batch)} segment(s) in this single queue."
+                        f"{len(batch)} clip(s) in this single queue."
                         + ("" if _outputs_freed_early() else
                            " This can run out of memory on a long song."))
             if len({i in special for i, _ in batch}) > 1:
@@ -7011,11 +7008,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "Singing or reference clips use another H3 model than the rest, and a queue "
                     "renders with one of them. Switch 'resume' back on; to redo clips, delete "
                     "their clip_NNN.mp4 files.")
-        # Two H3 models do not fit in memory together: stop where the kind changes.
+        # One H3 model per queue: stop where the kind changes.
         batch = _same_model(batch, special)
         remaining_after = len(pending) - len(batch)
         by_reference = bool(batch) and batch[0][0] in special
-        song, pictures = None, {}
+        song, pictures, wordless = None, {}, []
         for i in sorted(special):
             if i >= len(wanted):
                 continue
@@ -7030,18 +7027,21 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             _require_core_nodes("MiniMaxH3ReferenceToVideo", "MiniMaxH3AddGuide", "ColorTransfer",
                                 "SetLatentNoiseMask", "LTXVConcatAVLatent",
                                 "LTXVSeparateAVLatent", "VAEEncodeAudio", "SolidMask")
+            wordless = [str(i + 1) for i, _ in batch if not special[i]["words"]
+                        and i not in _clip_numbers(reference_clips or "", len(segments),
+                                                   "reference_clips")]
             if any(special[i]["words"] for i, _ in batch):
                 song = _load_song(data.get("audio_path"))
 
         if not batch:
             done = "\n".join([
                 "=" * 78,
-                f" ALL {len(wanted)} SEGMENTS ARE ALREADY RENDERED",
+                f" ALL {len(wanted)} CLIPS ARE ALREADY RENDERED",
                 "=" * 78,
                 f" Clips : {clips_dir or '(no run_dir)'}",
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
-                " to redo all of them, switch 'resume' to 're-render every segment'.",
+                " to redo all of them, switch 'resume' to 're-render every clip'.",
                 "=" * 78])
             _safe_print(done)
             # Still send the board: finishing a song must not blank the table.
@@ -7052,7 +7052,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
                                             frames_fn=_minimax_frames)}
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
-                    "result": ("all segments already rendered", done, 0)}
+                    "result": ("all clips already rendered", done, 0)}
 
         graph = GraphBuilder()
         used_model = ref_model if by_reference else model
@@ -7081,13 +7081,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # output within this queue, handoff PNG across queues); its card
             # stays the last-frame target the clip moves toward.
             start_src = images[a:a + 1]
-            start_desc = f"card {a}" + (f" (shared with segment {i})" if i > 0 else "")
+            start_desc = f"card {a}" + (f" (shared with clip {i})" if i > 0 else "")
             repeated = 0      # 1 when this clip opens on a frame already shown
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
                     repeated = 1
-                    start_desc = (f"segment {i}'s actual final frame "
+                    start_desc = (f"clip {i}'s actual final frame "
                                   f"(seamless chain, card {a} as reference)")
                 else:
                     prev_seg_idx = int(wanted[i - 1].get("segment_index", i - 1))
@@ -7095,7 +7095,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     if loaded is not None:
                         start_src = loaded
                         repeated = 1
-                        start_desc = (f"segment {i}'s final frame from disk "
+                        start_desc = (f"clip {i}'s final frame from disk "
                                       f"(seamless chain, card {a} as reference)")
 
             # Exactly the frames this segment owns in the song reach the clip.
@@ -7111,7 +7111,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
 
             banner_text = (
                 "=" * 62 + "\n"
-                f" NOW RENDERING   segment {i + 1} of {len(wanted)}\n"
+                f" NOW RENDERING   clip {i + 1} of {len(wanted)}\n"
                 + "=" * 62 + "\n"
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames, {keep} kept)\n"
@@ -7223,12 +7223,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         bar = "=" * 78
         plan = "\n".join(
             _json_source_rows(data, raw=storyboard_data,
-                              title="SEGMENT RENDER (MiniMax H3) - the JSON this video is cut to")
+                              title="CLIP RENDER (MiniMax H3) - the JSON this video is cut to")
             + [f" Deck: {deck} cards   Canvas: {width}x{height}@{fps}fps   "
                f"{steps} steps, {used_sampler}/{scheduler}",
                f" Clips -> {os.path.join(run_dir, 'clips')}",
                bar,
-               f" RENDERING {len(batch)} SEGMENT(S) IN THIS QUEUE"
+               f" RENDERING {len(batch)} CLIP(S) IN THIS QUEUE"
                f"   (song has {len(wanted)}; {len(already)} already on disk, "
                f"{remaining_after} still to go)",
                bar]
@@ -7237,16 +7237,20 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                " Each clip is saved the moment it finishes."])
         if remaining_after:
             more = _queues_left(pending[len(batch):], per_queue, special)
-            plan += (f"\n {remaining_after} segment(s) still to render after this queue.\n"
+            plan += (f"\n {remaining_after} clip(s) still to render after this queue.\n"
                      f" Set the Queue batch count to {more} and queue once - finished clips "
                      f"are skipped.")
             if len({i in special for i, _ in pending}) > 1:
-                plan += ("\n A queue renders either normal clips or singing/reference clips, "
-                         "because the two\n H3 models do not fit in memory together.")
+                plan += ("\n This queue stops where the next clip needs the other H3 model. "
+                         "That is normal:\n each queue loads one of the two.")
         else:
             plan += "\n This queue finishes the song - the stitcher can build the final cut next."
+        if wordless:
+            plan += (f"\n No words in the timeline for singing clip(s) {', '.join(wordless)}: "
+                     "rendered as reference clips.\n To have them sung, write the words in "
+                     f"singing_clips, e.g. {wordless[0]}: the words sung")
         if len(segments) > len(wanted):
-            plan += f"\n max_segments capped this at {len(wanted)} of {len(segments)} segments."
+            plan += f"\n max_clips capped this at {len(wanted)} of {len(segments)} clips."
         plan += "\n" + bar
         _safe_print(plan)
 
@@ -7377,7 +7381,7 @@ class SegmentVideoSaver(ForceRerunMixin):
                     os.path.join(clips_dir, f"handoff_{idx:03d}.png"))
             except Exception as exc:
                 _safe_print(f"[SegmentVideoSaver] Could not save the handoff frame "
-                            f"for segment {idx}: {exc}")
+                            f"for clip {idx + 1}: {exc}")
 
         # Spare footage only: a failure here must not cost the clip itself.
         untrimmed_row = None
@@ -7403,7 +7407,7 @@ class SegmentVideoSaver(ForceRerunMixin):
         have = sorted(f for f in os.listdir(clips_dir)
                       if f.startswith("clip_") and f.endswith(".mp4"))
         bar = "=" * 78
-        rows = [bar, f" CLIP SAVED   segment {idx + 1}" + (f" of {total}" if total else ""), bar,
+        rows = [bar, f" CLIP SAVED   {idx + 1}" + (f" of {total}" if total else ""), bar,
                 f" File   : {path}",
                 f" In run : {len(have)}" + (f" of {total} clips present" if total else " clip(s)")]
         if untrimmed_row:
@@ -7412,20 +7416,20 @@ class SegmentVideoSaver(ForceRerunMixin):
             missing = [i for i in range(total)
                        if f"clip_{i:03d}.mp4" not in have]
             if missing:
-                shown = ", ".join(str(m) for m in missing[:12])
+                shown = ", ".join(str(m + 1) for m in missing[:12])
                 if len(missing) > 12:
                     shown += ", ..."
-                rows.append(f" MISSING: segment(s) {shown}")
+                rows.append(f" MISSING: clip(s) {shown}")
                 if per_queue and int(per_queue) > 0:
                     queues = -(-len(missing) // int(per_queue))   # ceil
-                    rows.append(f" {len(missing)} segment(s) left = {queues} more queue(s) at "
+                    rows.append(f" {len(missing)} clip(s) left = {queues} more queue(s) at "
                                 f"{int(per_queue)} per queue. Set the Queue batch count to "
                                 f"{queues} and queue once.")
                 else:
-                    rows.append(f" {len(missing)} segment(s) left. If this queue stops before they "
+                    rows.append(f" {len(missing)} clip(s) left. If this queue stops before they "
                                 f"are done, queue again - finished clips are skipped.")
             else:
-                rows.append(" All segments rendered - the stitcher can build the final cut.")
+                rows.append(" All clips rendered - the stitcher can build the final cut.")
         rows.append(bar)
         report = "\n".join(rows)
         _safe_print(report)
@@ -7467,8 +7471,8 @@ class VideoSegmentStitcher(ForceRerunMixin):
                 "fps": ("INT", {"default": 24, "min": 1, "max": 120}),
                 "audio_per_segment": ("BOOLEAN", {
                     "default": True,
-                    "label_on": "each segment keeps its own slice of the song",
-                    "label_off": "segments stay silent",
+                    "label_on": "each clip keeps its own slice of the song",
+                    "label_off": "clips stay silent",
                 }),
             },
             "optional": {
@@ -7569,21 +7573,21 @@ class VideoSegmentStitcher(ForceRerunMixin):
                             f"back to listing {segment_folder}.")
                 _safe_print("[VideoSegmentStitcher] Those files are NOT tied to this project - "
                             "they may be left over from other runs or other days. Wire the "
-                            "'Save this segment's clip' node in Part 3 so every clip is stored "
-                            "with its segment number.")
+                            "'Save this clip' node in Part 3 so every clip is stored "
+                            "with its clip number.")
                 _safe_print("[VideoSegmentStitcher] " + "!" * 60)
 
         if not video_files:
             report = (f"No rendered clips found in {source}.\n"
-                      "Render the video segments first (Part 3), then queue this again.")
+                      "Render the video clips first (Part 3), then queue this again.")
             _safe_print(f"[VideoSegmentStitcher] {report}")
             return {"ui": {"text": (report,)},
                     "result": (final_output_path, segments_dir, report)}
 
         if missing:
-            shown = ", ".join(str(m) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
+            shown = ", ".join(str(m + 1) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
             _safe_print("[VideoSegmentStitcher] " + "!" * 60)
-            _safe_print(f"[VideoSegmentStitcher] Segment(s) {shown} have not been rendered. "
+            _safe_print(f"[VideoSegmentStitcher] Clip(s) {shown} have not been rendered. "
                         f"The final video will be {len(video_files)} of {expected} clips long, "
                         f"not the whole song.")
             _safe_print(f"[VideoSegmentStitcher] Render the rest first: set the Queue batch "
@@ -7634,7 +7638,7 @@ class VideoSegmentStitcher(ForceRerunMixin):
                     kept.append(destination)
                     kept_seconds.append(seconds)
                     continue
-                _safe_print(f"[VideoSegmentStitcher] segment {index} could not be fitted to "
+                _safe_print(f"[VideoSegmentStitcher] clip {index + 1} could not be fitted to "
                             f"its {need} frames: {err[-200:]}")
             if have_song and audio_per_segment and index < len(segments):
                 seg = segments[index]
@@ -7649,7 +7653,7 @@ class VideoSegmentStitcher(ForceRerunMixin):
                     destination,
                 ])
                 if not ok:
-                    _safe_print(f"[VideoSegmentStitcher] segment {index} audio mux failed: {err[:200]}")
+                    _safe_print(f"[VideoSegmentStitcher] clip {index + 1} audio mux failed: {err[:200]}")
                     shutil.copy2(clip, destination)
             else:
                 shutil.copy2(clip, destination)
@@ -7684,21 +7688,21 @@ class VideoSegmentStitcher(ForceRerunMixin):
         bar = "=" * 78
         rows = [bar, " FINAL CUT", bar,
                 f" Clips joined : {len(video_files)}"
-                + (f" of {expected} segments" if expected else "")
+                + (f" of {expected} clips" if expected else "")
                 + ("   *** INCOMPLETE - render the rest ***"
                    if expected and len(video_files) < expected else ""),
                 f" Clips from   : {source}",
-                f" Segments     : {segments_dir}"
+                f" Cut clips    : {segments_dir}"
                 + ("  (each with its own slice of the song)" if have_song and audio_per_segment else ""),
                 f" Soundtrack   : {audio_path if have_song else 'MISSING - video has no audio'}"]
         if refit:
             rows.append(f" Fitted       : {len(refit)} clip(s) were a few frames off their part of "
                         "the song and were slowed or cut to fit")
         if missing:
-            shown = ", ".join(str(m) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
-            rows.append(f" NOT RENDERED : segment(s) {shown}")
+            shown = ", ".join(str(m + 1) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
+            rows.append(f" NOT RENDERED : clip(s) {shown}")
             rows.append(f"                {len(missing)} left; queue again to continue. At 4 per queue "
-                        f"(segments_per_queue)")
+                        f"(clips_per_queue)")
             rows.append(f"                that takes a Queue batch count of ~{-(-len(missing) // 4)}")
         if not indexed:
             rows.append(" WARNING      : these clips came from a shared output folder and are")

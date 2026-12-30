@@ -24,7 +24,7 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "# PART 3 - Render video with MiniMax H3\n\nPick the run whose cards you approved in Part 2.\n\n**RENDER SEGMENTS** builds a MiniMax H3 image-to-video graph for each unfinished segment. With ComfyUI's `--cache-none` it renders them all in one queue, so H3 loads once; otherwise 4 per queue, to keep memory bounded. `segments_per_queue` sets your own number (0 = automatic). Every clip is saved immediately under the run, and completed clips are skipped next time.\n\nQueue repeatedly until the status panel reports that all clips are present, or set ComfyUI's Queue batch count to the number of remaining batches shown in the report. Lower `segments_per_queue` if memory is tight.\n\n**THE FEED** lists every segment, timecode, frame count, card pair, seed, prompt, and render status. MiniMax uses valid `5 + 17k` frame counts; the stitcher trims each clip to the exact song segment. The workflow uses 20 steps, `res_multistep`, and the `simple` scheduler by default. MiniMax H3 is guidance-free, so there is no negative prompt or end-guide control.\n\nTo rerender selected segments, delete their `clips/clip_NNN.mp4` files and queue again. Turning `resume` off rerenders the full selected range in one execution and can require much more memory.\n\nOutputs stay inside the run: `clips/`, `segments/`, and `final_music_video.mp4`. The final file is complete once every segment clip is present."
+        "# PART 3 - Render video with MiniMax H3\n\nPick the run whose cards you approved in Part 2.\n\n**RENDER CLIPS** builds a MiniMax H3 image-to-video graph for each unfinished clip. With ComfyUI's `--cache-none` it renders them all in one queue, so H3 loads once; otherwise 4 per queue, to keep memory bounded. `clips_per_queue` sets your own number (0 = automatic). Every clip is saved immediately under the run, and completed clips are skipped next time.\n\nQueue repeatedly until the status panel reports that all clips are present, or set ComfyUI's Queue batch count to the number of remaining batches shown in the report. Lower `clips_per_queue` if memory is tight.\n\n**THE FEED** lists every clip, timecode, frame count, card pair, seed, prompt, and render status. MiniMax uses valid `5 + 17k` frame counts; the stitcher trims each clip to the exact length it has in the song. The workflow uses 20 steps, `res_multistep`, and the `simple` scheduler by default. MiniMax H3 is guidance-free, so there is no negative prompt or end-guide control.\n\nTo rerender selected clips, delete their `clips/clip_NNN.mp4` files and queue again. Turning `resume` off rerenders the full selected range in one execution and can require much more memory.\n\nOutputs stay inside the run: `clips/`, `segments/`, and `final_music_video.mp4`. The final file is complete once every clip is present."
       ],
       "title": "READ ME",
       "color": "#432",
@@ -144,7 +144,7 @@
         "Node name for S&R": "PreviewAny"
       },
       "widgets_values": [],
-      "title": ">>> ANIMATION PROMPTS - one per segment <<<"
+      "title": ">>> ANIMATION PROMPTS - one per clip <<<"
     },
     {
       "id": 16,
@@ -610,7 +610,7 @@
         "",
         ""
       ],
-      "title": "RENDER SEGMENTS (MiniMax H3, resumable)",
+      "title": "RENDER CLIPS (MiniMax H3, resumable)",
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -646,7 +646,7 @@
         "Node name for S&R": "PreviewAny"
       },
       "widgets_values": [],
-      "title": ">>> THE FEED - every MiniMax H3 segment and prompt <<<"
+      "title": ">>> THE FEED - every MiniMax H3 clip and prompt <<<"
     },
     {
       "id": 13,
@@ -712,7 +712,7 @@
         24,
         true
       ],
-      "title": "Save every segment + the final cut, with the original song",
+      "title": "Save every clip + the final cut, with the original song",
       "color": "#223",
       "bgcolor": "#335"
     },
@@ -832,7 +832,7 @@
           "links": []
         }
       ],
-      "title": "3d. SEGMENT TABLE - all segments, frames, clips",
+      "title": "3d. CLIP TABLE - every clip, its frames and video",
       "properties": {
         "Node name for S&R": "SegmentTable"
       },

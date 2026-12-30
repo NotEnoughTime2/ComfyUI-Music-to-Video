@@ -109,7 +109,7 @@ function drawBoard(node) {
     el.replaceChildren();
     const hint = document.createElement("div");
     hint.style.color = "#7c8798";
-    hint.textContent = "Queue step 3 - every segment of the song will be listed here.";
+    hint.textContent = "Queue step 3 - every clip of the song will be listed here.";
     el.appendChild(hint);
     return;
   }
@@ -122,7 +122,7 @@ function drawBoard(node) {
     borderBottom: "1px solid #2b3340", color: "#e0d080",
   });
   header.textContent =
-    `${state.meta.engine || "render"}   ${done}/${rows.length} segments rendered` +
+    `${state.meta.engine || "render"}   ${done}/${rows.length} clips rendered` +
     (state.meta.run ? `   run ${state.meta.run}` : "");
   el.replaceChildren(header);
 
