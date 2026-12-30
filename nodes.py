@@ -3170,6 +3170,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                          music=music, subject_mode=subject_mode)
                 )
 
+        if concert:
+            by_llm = writer_used != "rule tables"
+            references = _with_crowd(references, setting, global_prompt, by_llm)
         reference_plan = {"references": references, "assignment": ref_assignment}
 
         _safe_print(f"[StoryboardPromptGenerator] Subject Mode: {subject_mode}")
@@ -5117,6 +5120,26 @@ def _plan_references(subject, setting, segments, global_prompt="", max_scenes=6,
 
 
 
+def _with_crowd(references, setting, global_prompt="", by_llm=False):
+    """
+    A concert's references, plus its stage with the audience in front. No card is built
+    on it: it is there to be chosen for singing and reference clips. It comes last, so
+    the other references keep their seeds and their saved renders.
+    """
+    stage = next((r["prompt"] for r in references if r["kind"] == "scene"), "") if by_llm else ""
+    if not stage:
+        lead = (global_prompt or "").strip().rstrip(".")
+        stage = (lead + ". " if lead else "") + (setting or "a concert stage").strip()
+    return [*references, {
+        "id": "stage_with_crowd",
+        "kind": "crowd",
+        "name": "the stage with the crowd",
+        "prompt": (f"{stage.rstrip('. ')}. A dense standing audience fills the floor in front "
+                   "of the stage, lit by the spill of the stage lights, with some hands raised. "
+                   "Nobody is on the stage"),
+    }]
+
+
 def _reference_sheet(references, assignment, card_count):
     bar = "=" * 78
     by_kind = {}
@@ -5128,7 +5151,7 @@ def _reference_sheet(references, assignment, card_count):
     rows = [bar, " REFERENCES - rendered first in Part 2, then reused by the cards", bar,
             f" This song needs {len(references)} reference(s): {tally}.",
             " The lyrics decide these: every place and object the song keeps returning to",
-            " gets its own sheet, and anything no card ends up using is dropped.", ""]
+            " gets its own sheet, and places and objects no card uses are dropped.", ""]
     counts = {}
     for i in range(card_count):
         rid = assignment.get(str(i), "character")
@@ -5136,7 +5159,8 @@ def _reference_sheet(references, assignment, card_count):
 
     for ref in references:
         used = counts.get(ref["id"], 0)
-        rows.append(f" [{ref['id']}]  ({ref['kind']})  {ref['name']}   ->  {used} card(s)")
+        rows.append(f" [{ref['id']}]  ({ref['kind']})  {ref['name']}   ->  "
+                    + (f"{used} card(s)" if used else "to choose in reference_pictures"))
         for line in _wrap(ref["prompt"], 70, 0).split("\n"):
             rows.append("     " + line)
         rows.append("")
@@ -5184,6 +5208,14 @@ REFERENCE_VIEWS = {
         ("detail", "close detail of the most characteristic corner of the location"),
         ("empty", "the location empty of people, architecture and set dressing clear"),
     ],
+    "crowd": [
+        ("wide", "wide view of the whole stage over the heads of the audience, seen from behind"),
+        ("reverse", "seen from the stage edge, looking out over the audience facing the camera"),
+        ("high", "high angle looking down over the audience and the stage"),
+        ("eye_level", "eye-level view from inside the audience, shoulders and raised hands in "
+                      "the foreground, the stage beyond"),
+        ("detail", "close view of raised hands in the audience against the stage lights"),
+    ],
 }
 
 REFERENCE_SHEET_STYLE = {
@@ -5195,6 +5227,9 @@ REFERENCE_SHEET_STYLE = {
              "except where hands are called for"),
     "scene": ("location reference, the same architecture, set dressing, time of day, weather "
               "and colour palette in every view, no people in frame"),
+    "crowd": ("location reference, the same architecture, set dressing and colour palette in "
+              "every view, the audience as one mass without a main figure, the stage itself "
+              "empty of people"),
 }
 
 
@@ -6929,14 +6964,15 @@ def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None,
 
     def entry(kind, name, view, note, image):
         clothes = h3_prompt.is_clothing(note or (name if kind == "prop" else ""))
-        return ("clothes" if clothes and kind != "place" else kind), name, view, note, image
+        return ("clothes" if clothes and kind in ("singer", "prop") else kind), name, view, note, image
 
     def in_order(pictures):
         if len(pictures) > MAX_REFERENCE_PICTURES:
             raise ValueError(f"Clip {i + 1} would get {len(pictures)} reference pictures. H3 takes "
                              f"{MAX_REFERENCE_PICTURES} besides the start frame; three to six is a "
                              "good number.")
-        return sorted(pictures, key=lambda p: ("singer", "clothes", "place", "prop").index(p[0]))
+        return sorted(pictures, key=lambda p: (
+            "singer", "clothes", "place", "crowd", "prop").index(p[0]))
 
     connected = [entry(kind, "", "", notes.get((kind, k), ""), batch[k:k + 1])
                  for kind, batch in (("singer", singer_image), ("place", place_image))
@@ -6946,7 +6982,7 @@ def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None,
             if not os.path.isfile(path):
                 raise ValueError(f"reference_pictures: '{path}' is missing. Queue the reference "
                                  "sheet again, or choose another picture.")
-        rank = {"character": "singer", "scene": "place"}
+        rank = {"character": "singer", "scene": "place", "crowd": "crowd"}
         return in_order(connected + [
             entry(rank.get(kind, "prop"), name, view, notes.get(("sheet", number), ""), load(path))
             for path, kind, name, view, number in chosen])
@@ -7138,14 +7174,17 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 "reference_clips": ("STRING", {
                     "default": "",
                     "placeholder": "reference clips, e.g. 5, 10-12",
-                    "tooltip": "Clips that also render with ref_model and the reference "
+                    "tooltip": "WHICH CLIPS, by their number in the clip table. The pictures "
+                               "they get are chosen in reference_pictures. "
+                               "These clips also render with ref_model and the reference "
                                "pictures, so the character and the place stay the same, but "
                                "without singing. Same numbers as singing_clips.",
                 }),
                 "reference_pictures": ("STRING", {
                     "default": "", "multiline": True,
-                    "placeholder": "pictures from the reference sheet, e.g. 1, 5, 13",
-                    "tooltip": "Which pictures of THE REFERENCE SHEET go to H3 with the start "
+                    "placeholder": "reference_pictures: picture numbers from THE REFERENCE SHEET, "
+                                   "e.g. 1, 5, 13",
+                    "tooltip": "WHICH PICTURES of THE REFERENCE SHEET go to H3 with the start "
                                "frame, for singing_clips and reference_clips. Count them from 1, "
                                "left to right; the SAVE node lists the numbers. Three to six is "
                                "a good number, eight the most. Each one adds render time. Give "

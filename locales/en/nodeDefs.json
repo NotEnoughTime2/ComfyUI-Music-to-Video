@@ -68,6 +68,9 @@
       },
       "segments_per_queue": {
         "name": "clips_per_queue"
+      },
+      "reference_clips": {
+        "name": "reference_clips (clip numbers)"
       }
     },
     "outputs": {

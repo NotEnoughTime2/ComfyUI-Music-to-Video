@@ -522,6 +522,8 @@ of its own, and describe the shot yourself after a `|` if you like:
   `reference_pictures`, for example `1, 5, 13`. They go to H3 with the start frame, which keeps the
   singer, the stage and objects such as the microphone the same. They count from 1, left to right,
   and the **SAVE the reference sheet** node lists them. Eight is the most.
+  - With the **Concert** approach the sheet holds the singer, the empty stage and the stage with its
+    crowd. No card is built on the crowd pictures; they are there for you to choose here.
   - All places you choose are described to H3 as one place, seen from different positions. In a song
     with several places, give clips their own pictures on a line of their own: `7-9: 2, 6`.
   - H3 is told in a short line what each picture shows, such as "an unpopulated set reference". To use

@@ -203,7 +203,7 @@ def _picture_line(tag, kind, name, view, note, subject, nth):
     """What one reference picture shows, so H3 can tell it from the others."""
     if note:
         return f"{tag} shows {note.rstrip('.')}."
-    view = _VIEWS.get(view, "")
+    view = "seen from the stage" if (kind, view) == ("crowd", "reverse") else _VIEWS.get(view, "")
     more = f", {view}" if view else ""
     if kind == "clothes":
         return f"{tag} provides the clothing worn by {subject}: {_object_phrase(name)}{more}."
@@ -211,6 +211,8 @@ def _picture_line(tag, kind, name, view, note, subject, nth):
         which = "another" if nth else "an"
         return (f"{tag} is {which} unpopulated set reference"
                 + (f": {_object_phrase(name)}{more}." if name else f" of {subject}."))
+    if kind == "crowd":
+        return f"{tag} is a set reference with the audience in it, and no performer{more}."
     if kind == "singer" and not view:
         return f"{tag} is {'another' if nth else 'a'} picture of {subject}."
     return f"{tag} shows {subject}{more}."
@@ -222,8 +224,9 @@ def build_reference(prompt, pictures, words="", action="", language=""):
     sections of MiniMax's guide for it (ref-en.txt, next to the guide named above).
 
     `pictures` lists the reference pictures in order as (kind, name, view, note), with
-    "singer", "clothes", "place" or "prop" as the kind; the start frame follows them. A
-    note is the user's own description of the picture. With `words` the clip is sung.
+    "singer", "clothes", "place", "crowd" (the place with its audience) or "prop" as the
+    kind; the start frame follows them. A note is the user's own description of the
+    picture. With `words` the clip is sung.
     There is no end card here, so the text may not point at one.
     """
     prompt = use_guide_terms(str(prompt or "").strip())
@@ -238,19 +241,20 @@ def build_reference(prompt, pictures, words="", action="", language=""):
 
     # Several pictures of one thing define one subject, as the guide asks. A clip is a
     # single shot in a single place, so all its places are one.
-    tags, props = {"singer": [], "clothes": [], "place": []}, {}
+    tags, props = {"singer": [], "clothes": [], "place": [], "crowd": []}, {}
     for n, (kind, name, _view, _note) in enumerate(pictures, 1):
         shown = tags[kind] if kind in tags else props.setdefault(_object_phrase(name), [])
         shown.append(f"<Picture {n}>")
     start, who, voice = f"<Picture {len(pictures) + 1}>", "<Subject 1>", "<Subject 1> (S1)"
-    place = "<Subject 2>" if tags["place"] else ""
+    places = tags["place"] + tags["crowd"]
+    place = "<Subject 2>" if places else ""
     objects = [(f"<Subject {n}>", name, shown)
                for n, (name, shown) in enumerate(props.items(), 3 if place else 2)]
     # The guide keeps these pictures inside the subject they define; each still gets its
     # own sentence there, or H3 mixes them up.
     about = {}
     for n, (kind, name, view, note) in enumerate(pictures, 1):
-        subject = {"singer": who, "clothes": who, "place": place}.get(kind) or next(
+        subject = {"singer": who, "clothes": who, "place": place, "crowd": place}.get(kind) or next(
             tag for tag, _name, shown in objects if f"<Picture {n}>" in shown)
         rows = about.setdefault(subject, [])
         nth = tags[kind].index(f"<Picture {n}>") if kind in tags else 0
@@ -268,8 +272,11 @@ def build_reference(prompt, pictures, words="", action="", language=""):
         text = _PERSON_RE.sub(lambda m: who + m[1] if m[1] else f"{who}, {m[0].lower()},",
                                text, count=1)
         text = text.replace(",,", ",").replace(",.", ".")
-    if place and (objects or len(tags["place"]) > 1):
+    if place and (objects or tags["crowd"] or len(places) > 1):
         text += f" The whole shot takes place in {place}."
+    if tags["crowd"]:
+        text += (f" The audience in {_and(tags['crowd'])} stands in front of the stage and is "
+                 "visible whenever the framing includes it.")
     for tag, name, _shown in objects:
         text += (f" {tag}, {name}, belongs to the scene and is visible whenever the framing "
                  "is wide enough to include it.")
@@ -290,8 +297,8 @@ def build_reference(prompt, pictures, words="", action="", language=""):
     keep = [f"{who} (appears in [Shot 1]): fully_preserved - the face, skin, hair and clothes "
             "stay the same."]
     if place:
-        seen = ", seen from different positions" if len(tags["place"]) > 1 else ""
-        defs.append(f"{place} is the place in {_and(tags['place'])}{seen}, with its layout, "
+        seen = ", seen from different positions" if len(places) > 1 else ""
+        defs.append(f"{place} is the place in {_and(places)}{seen}, with its layout, "
                     "furnishings and materials." + about[place])
         keep.append(f"{place} (appears in [Shot 1]): fully_preserved - the layout, "
                     "furnishings and materials stay the same.")

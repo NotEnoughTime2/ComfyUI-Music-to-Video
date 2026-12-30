@@ -55,7 +55,7 @@ for name, cls in cm.items():
     boxes = [k for part in ("required", "optional") for k in it.get(part, {})]
     outs = getattr(cls, "RETURN_NAMES", ())
     unlabelled += [name + "." + k for k in boxes
-                   if ("segment" in k.lower()) != (k in own.get("inputs", {}))]
+                   if "segment" in k.lower() and k not in own.get("inputs", {})]
     unlabelled += [name + "." + k for i, k in enumerate(outs)
                    if ("segment" in k.lower()) != (str(i) in own.get("outputs", {}))]
 check("every segment-named box is shown as clip", not unlabelled, unlabelled)
@@ -762,6 +762,28 @@ for words_, language_, sung_ in (
         ('\u266a "Oh"... don\'t go!!! \u266a', "", "<d>[English] Oh. don't go!</d>")):
     check("sung words: %s" % ascii(words_), h3.sung_words(words_, language_) == sung_,
           ascii(h3.sung_words(words_, language_)))
+for writer_ in n.PROMPT_WRITERS[:1]:
+    for ap in n.PROMPT_APPROACHES:
+        plan_ = json.loads(gen.generate_prompts(sd, "", "", "", "", "Z-Image", prompt_writer=writer_,
+                                                prompt_approach=ap)["result"][2])
+        kinds_ = [r["kind"] for r in plan_["references"]]
+        is_concert = ap.startswith("Concert")
+        check("only a concert sheet has the crowd: " + ap.split(" ")[0],
+              kinds_.count("crowd") == int(is_concert), kinds_)
+        if is_concert:
+            check("a concert sheet has the singer, the stage and the crowd last",
+                  kinds_[0] == "character" and "scene" in kinds_ and kinds_[-1] == "crowd", kinds_)
+            crowd_ = plan_["references"][-1]
+            check("no card is built on the crowd", crowd_["id"] not in plan_["assignment"].values())
+            check("the crowd picture has people in it", "no people" not in " ".join(
+                n._reference_view_prompt(crowd_, *v) for v in n._reference_views("crowd", 6)).lower())
+crowded = h3.build_reference(h3.build("The singer turns."), [
+    ("singer", "", "front", ""), ("place", "The Stage", "wide", ""), ("crowd", "x", "reverse", "")])
+check("the crowd picture is told apart from the empty stage",
+      "<Subject 2> is the place in <Picture 2> and <Picture 3>, seen" in crowded
+      and "<Picture 2> is an unpopulated set reference" in crowded
+      and "<Picture 3> is a set reference with the audience in it, and no performer, seen from the stage." in crowded
+      and "The audience in <Picture 3> stands" in crowded, crowded)
 styled = h3.build_reference(h3.build("Live-action, cinematic, a wide shot begins on Picture 1. "
                                      "The singer turns.", "Rain."), [("singer", "", "", "")])
 check("the style comes before [Shot 1]", "style is live-action, cinematic.\n[Shot 1] A wide shot" in styled, styled)
@@ -850,6 +872,13 @@ class StageWriter(FakeWriter):
 
 lw._open_writer = lambda *a, **k: StageWriter()
 kept_refs = [r["id"] for r in lw.write_storyboard(sd, "fake")[2]["references"]]
+concert_ = [a for a in n.PROMPT_APPROACHES if a.startswith("Concert")][0]
+kept_refs2 = json.loads(gen.generate_prompts(
+    sd, "", "", "", "", "Z-Image", prompt_writer=n.PROMPT_WRITERS[2], llm_model="fake", llm_seed=77,
+    prompt_approach=concert_, workflow_prompt=ltx_flow)["result"][2])["references"]
+check("LLM: a concert gets the crowd in front of its own stage",
+      [r["id"] for r in kept_refs2] == ["singer", "stage", "stage_with_crowd"]
+      and kept_refs2[-1]["prompt"].startswith("A stage. A dense"), kept_refs2)
 check("LLM: the singer stays on the sheet when no card uses them",
       kept_refs == ["singer", "stage"], kept_refs)
 n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer = kept_io
