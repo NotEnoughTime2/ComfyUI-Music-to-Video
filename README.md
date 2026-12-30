@@ -206,6 +206,9 @@ The song analysis, the LLM-written prompts, the reference sheets and every card 
 This also works after a restart and with ComfyUI's `--cache-none`. Two things to know:
 
 - Keep the seed of the card node on **fixed**. On *increment* every queue asks for new cards.
+- **REGENERATE everything up to this stop** on STOP 1 transcribes the song again and writes new
+  prompts under a new `llm_seed`, on every queue while STOP 1 is paused. It has no effect once
+  you approve, so what you read is what renders.
 - **RERUN this step** on a node ignores its saved result. Deleting the folder resets everything.
 
 ### Requirements
@@ -602,8 +605,9 @@ overwritten** &mdash; delete the runs you don't want.
 
 **`project`**, new or existing, on the same node:
 
-- **`<< new project >>`** starts a fresh folder on the next queue, even for the same song. The
-  list then changes to that folder's name, so the following queues (cards, clips) continue in it.
+- **`<< new project >>`** starts a fresh folder, even for the same song. The folder is made once
+  STOP 1 is approved; the list then changes to its name, so the following queues (cards, clips)
+  continue in it.
 - **An existing folder** continues that project. Finished clips are skipped as usual.
 - **To start over**, set it back to `<< new project >>`. Typing a new `project_name` does that too.
 - A project that has clips does not accept another song, other clip timing, or different cards
