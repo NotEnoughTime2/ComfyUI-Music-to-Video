@@ -325,17 +325,32 @@ if shutil.which("ffmpeg"):
           and q2["ks1"]["inputs"]["latent_image"][0].endswith("av1")
           and "lock2" not in q2 and "adec2" in q2 and "adec1" not in q2)
     p1, p2 = (q2["cond%d" % i]["inputs"]["prompt"] for i in (1, 2))
-    check("singing prompt quotes the words, the reference prompt has none",
-          '<Audio 1> "line 1"' in p1 and "<Audio 1>" not in p2 and "Rain." in p2)
+    check("singing prompt gives the words, the reference prompt has none",
+          "<Subject 1> (S1) keeps the face in view and sings <Audio 1>: <d>[English] line 1</d>" in p1
+          and "<Audio 1>" not in p2 and "<d>" not in p2 and "(S1)" not in p2 and "Rain." in p2)
+    sections = ["subject_definitions:\n", "\n\nsummary:\n[", "\n\nretention_analysis:\n",
+                "\n\ndetailed_description:\n", "\n\noverall_soundscape:\n",
+                "\n\nnon_diegetic_music:\n"]
+    for label, text_ in (("singing", p1), ("reference", p2)):
+        places = [text_.find(part) for part in sections]
+        check(label + " prompt has the guide's six sections in order",
+              -1 not in places and places == sorted(places), text_)
+        body_ = text_.split("retention_analysis:\n")[1].split("\n\n")[0].split("\n")
+        check(label + " prompt uses the guide's relationship markers",
+              all(re.search(r": (fully_preserved|fully_copy) - ", row) and "(S1)" not in row
+                  for row in body_), body_)
+    check("the song is reused, not imitated", "+ audio reuse]" in p1 and "fully_copy" in p1
+          and "audio re" not in p2)
     check("prompt numbers the pictures in the order they are sent",
-          "<Picture 3> is the first frame" in p1 and "begins on <Picture 3>" in p1
+          "singer in <Picture 1>" in p1 and "place in <Picture 2>" in p1
+          and "<Picture 3> is the first frame" in p1 and "begins on <Picture 3>" in p1
           and sum(k.startswith("ref_images.") for k in q2["cond1"]["inputs"]) == 3
           and q2["cond1"]["inputs"]["ref_images.ref_image_2"][0].endswith("sA1"))
     check("prompt has no end card", "Picture 2 " not in p1.split("detailed_description:")[1])
     own, _ = queue("2: Other words | She waves.", "")
     text_ = own["cond1"]["inputs"]["prompt"]
-    check("own words and action are used", '[Shot 1] She waves. <Subject 1> sings <Audio 1> '
-          '"Other words"' in text_, text_)
+    check("own words and action are used", '[Shot 1] She waves. <Subject 1> (S1) sings '
+          '<Audio 1>: <d>[English] Other words</d>' in text_, text_)
     finish(1, 2, 3)
     q3, _ = queue("5", "")
     tail_ = q3["song4"]["inputs"]["audio"]["waveform"]
@@ -600,6 +615,20 @@ for said, meant in (("The camera cranes downward with small amplitude at slow sp
                     ("The camera moves in a slow arc", "moves in a slow arc"),
                     ("He pulls back from the camera", "He pulls back from the camera")):
     check("guide terms: %r" % said, meant in h3.use_guide_terms(said), h3.use_guide_terms(said))
+for words_, language_, sung_ in (
+        ("no way around it, too fast.", "en", "<d>[English] no way around it, too fast.</d>"),
+        ("la vie en rose", "fr", "<d>[French] la vie en rose</d>"),
+        ("[Spanish] Adi\u00f3s, amor", "en", "<d>[Spanish] Adi\u00f3s, amor</d>"),
+        ("\u3055\u3088\u306a\u3089", "", "<d>[Japanese] \u3055\u3088\u306a\u3089</d>"),
+        ('\u266a "Oh"... don\'t go!!! \u266a', "", "<d>[English] Oh. don't go!</d>")):
+    check("sung words: %s" % ascii(words_), h3.sung_words(words_, language_) == sung_,
+          ascii(h3.sung_words(words_, language_)))
+styled = h3.build_reference(h3.build("Live-action, cinematic, a wide shot begins on Picture 1. "
+                                     "The singer turns.", "Rain."), ["singer"])
+check("the style comes before [Shot 1]", "style is live-action, cinematic.\n[Shot 1] A wide shot" in styled, styled)
+check("the person in the text is tied to the picture", "<Subject 1>, the singer, turns" in styled, styled)
+check("also when only the face is named", "with <Subject 1>'s face filling" in h3.build_reference(
+          h3.build("A close-up, with the singer's face filling the frame."), ["singer"]))
 check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
 check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
 

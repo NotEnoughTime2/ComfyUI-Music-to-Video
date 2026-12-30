@@ -510,6 +510,11 @@ of its own, and describe the shot yourself after a `|` if you like:
 7: Your children have their own front doors. | She lifts her eyes while the camera pushes in slowly.
 ```
 
+- **Prompt:** the six sections of MiniMax's
+  [reference guide](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/references/ref-en.txt).
+  The words are written as `<d>[English] ...</d>`, sung by `<Subject 1> (S1)`, with the song as
+  `<Audio 1>`. The language is the one Whisper heard. To choose it yourself, put it in front:
+  `7: [Spanish] Adiós, amor`.
 - **Models:** connect the ref2va transformer, with its own Turbo LoRA, to `ref_model`.
   `music_video_ALL_IN_ONE_MINIMAX.json` has both loaders. If you don't have the files and leave the
   boxes empty, delete the two loaders. With a merged file from
