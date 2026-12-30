@@ -343,7 +343,7 @@ if shutil.which("ffmpeg"):
           and "audio re" not in p2)
     check("prompt numbers the pictures in the order they are sent",
           "singer in <Picture 1>" in p1 and "place in <Picture 2>" in p1
-          and "<Picture 3> is the first frame" in p1 and "begins on <Picture 3>" in p1
+          and "<Picture 3> is the continuity reference and the first frame" in p1 and "begins on <Picture 3>" in p1
           and sum(k.startswith("ref_images.") for k in q2["cond1"]["inputs"]) == 3
           and q2["cond1"]["inputs"]["ref_images.ref_image_2"][0].endswith("sA1"))
     check("prompt has no end card", "Picture 2 " not in p1.split("detailed_description:")[1])
@@ -368,8 +368,91 @@ if shutil.which("ffmpeg"):
     check("re-rendering everything refuses to mix models",
           "resume" in raises(queue, resume=False))
     check("a place is only used where the clip is set", [
-        [k for k, _p in n._reference_pictures(json.loads(rdata), rrun, i)] for i in (0, 1, 4)]
+        [p[0] for p in n._reference_pictures(json.loads(rdata), rrun, i)] for i in (0, 1, 4)]
         == [["singer", "place"], ["singer", "place"], ["singer"]])
+
+    # ---- chosen pictures of the reference sheet
+    sheet_ = [("bar", "scene", "The Bar"), ("hero", "character", "The Hero"),
+              ("mic", "prop", "Chrome Microphone")]
+    layout_ = [{"ref_id": r, "kind": k, "name": w, "view": v, "prompt": "p"}
+               for r, k, w in sheet_ for v in ("front", "back")]
+    prun = tempfile.mkdtemp(prefix="audit_pick_")
+    colours = torch.linspace(0, 1, 6)[:, None, None, None].expand(6, 32, 32, 3)
+    said_ = cm["StoryboardReferenceSaver"]().save_references(
+        colours, json.dumps(layout_), prun)["result"][2]
+    check("the saver numbers the sheet from 1", "1 front, 2 back" in said_ and "5 front, 6 back" in said_, said_)
+    Image.new("RGB", (32, 32)).save(os.path.join(prun, "references", "old_sheet__front.png"))
+    check("the sheet is read back in its own order", [(k, w) for _f, k, w, _v in n._sheet_pictures(prun)]
+          == [(e["kind"], e["name"]) for e in layout_])
+
+    def pick(text, singing="1", refs="2-5", run=prun, **kw):
+        out = MM.render_segments(False, "FL", "C", "V", "A", torch.zeros((6, 32, 32, 3)),
+                                 json.dumps([stored] * 5), rdata, run, 768, 512, 24, 5, 8,
+                                 "res_multistep", "simple", segments_per_queue=99, ref_model="REF",
+                                 singing_clips=singing, reference_clips=refs,
+                                 reference_pictures=text, **kw)
+        nodes_ = {k.split(".")[-1]: v for k, v in out["expand"].items()}
+        return [nodes_["cond%d" % i]["inputs"] for i in range(5)], out["result"][1]
+
+    def shades(cond):
+        got = [v for k, v in sorted(cond.items()) if k.startswith("ref_images.")]
+        return [round(float(g.mean()) * 5) + 1 for g in got[:-1]], got[-1][0].endswith("sA0")
+
+    conds, plan_ = pick("5, 1, 4, 2\n3-4: 6")
+    text_ = conds[0]["prompt"]
+    check("chosen pictures go in as singer, place, object, start frame",
+          shades(conds[0]) == ([4, 1, 2, 5], True), shades(conds[0]))
+    check("a clip can have its own pictures", [shades(c)[0] for c in conds[1:]]
+          == [[4, 1, 2, 5], [6], [6], [4, 1, 2, 5]])
+    for part in ("singer in <Picture 1>, with", "<Subject 2> is the place in <Picture 2> and <Picture 3>, seen",
+                 "<Subject 3> is the chrome microphone in <Picture 4>, with",
+                 "<Subject 3> (appears in [Shot 1]): fully_preserved",
+                 "in <Subject 2> with <Subject 3> that begins on <Picture 5>",
+                 "<Picture 5> is the continuity reference and the first frame",
+                 "<Picture 1> shows <Subject 1>, view from behind.",
+                 "<Picture 2> is an unpopulated set reference: the bar, front view.",
+                 "<Picture 3> is another unpopulated set reference: the bar, view from behind.",
+                 "<Picture 4> shows <Subject 3>, front view.", "<Subject 3>, the chrome microphone, belongs"):
+        check("chosen pictures are named: " + part, part in text_, text_)
+    check("without a place the object is subject 2",
+          "<Subject 2> is the chrome microphone in <Picture 1>" in conds[2]["prompt"], conds[2]["prompt"])
+    check("clips share the picture files", conds[0]["ref_images.ref_image_0"]
+          is conds[1]["ref_images.ref_image_0"])
+    check("the plan names the chosen pictures", "(sheet 5, 1, 4, 2)" in plan_, plan_[:1500])
+    conds, _ = pick("", singer_image=colours[:3])
+    check("a connected batch is used whole", len(shades(conds[0])[0]) == 3
+          and "singer in <Picture 1>, <Picture 2> and <Picture 3>, with" in conds[0]["prompt"])
+    conds, _ = pick("5\n5 = a silver microphone.\nsinger 2 = the clothing worn by <Subject 1>",
+                    singer_image=colours[:2])
+    text_ = conds[0]["prompt"]
+    check("own descriptions are used", "singer in <Picture 1>, with" in text_
+          and "<Picture 1> is a picture of <Subject 1>. <Picture 2> shows the clothing worn by <Subject 1>." in text_
+          and "<Picture 3> shows a silver microphone." in text_, text_)
+    conds, _ = pick("singer 1 = her face", run=tempfile.mkdtemp(), singer_image=colours[:1])
+    check("connected pictures can be described without a sheet", "<Picture 1> shows her face." in conds[0]["prompt"])
+    text_ = pack.h3_prompt.build_reference(stored, [("clothes", "Worn Leather Jacket", "front", "")])
+    check("clothing belongs to the singer", "<Picture 1> provides the clothing worn by <Subject 1>: "
+          "the worn leather jacket, front view." in text_ and "person in <Picture 2>" in text_
+          and "<Subject 2>" not in text_, text_)
+    check("clothing is recognised", [pack.h3_prompt.is_clothing(t) for t in (
+        "Worn Leather Jacket", "the clothing worn by <Subject 1>", "The Jacket", "Jacket Pocket Contents",
+        "Chrome Microphone on Black Stand", "her face above the jacket")] == [True, True, True, False, False, False])
+    check("an own action keeps its picture numbers", "uses <Picture 2>." in pack.h3_prompt.build_reference(
+        stored, [("singer", "", "", ""), ("prop", "Mic", "front", "")], action="She uses <Picture 2>."))
+    for bad, why in (("9 = x", "not there"), ("singer 1 = x", "not there"), ("a = x", "not a description"),
+                     ("1 =", "not a description")):
+        check("descriptions reject " + bad, why in raises(pick, bad), raises(pick, bad))
+    for bad, why in (("0", "count from 1 to 6"), ("7", "count from 1 to 6"), ("x", "not a picture"),
+                     ("9: 1", "this song's clips")):
+        check("reference_pictures rejects " + bad, why in raises(pick, bad), raises(pick, bad))
+        check("before H3 is loaded: " + bad, why in raises(
+            MM.check_lazy_status, rdata, prun, singing_clips="1", reference_pictures=bad))
+    check("more pictures than H3 takes are refused", "besides the start frame"
+          in raises(pick, "1-6", singer_image=colours[:3]))
+    check("no sheet yet is explained", "no saved reference sheet"
+          in raises(pick, "1", run=tempfile.mkdtemp()))
+    check("the box is ignored without ref2va clips",
+          MM.check_lazy_status(rdata, prun, model=None, reference_pictures="99")[0] == "model")
 
 class FakeVideo:
     def __init__(self, text):
@@ -680,11 +763,11 @@ for words_, language_, sung_ in (
     check("sung words: %s" % ascii(words_), h3.sung_words(words_, language_) == sung_,
           ascii(h3.sung_words(words_, language_)))
 styled = h3.build_reference(h3.build("Live-action, cinematic, a wide shot begins on Picture 1. "
-                                     "The singer turns.", "Rain."), ["singer"])
+                                     "The singer turns.", "Rain."), [("singer", "", "", "")])
 check("the style comes before [Shot 1]", "style is live-action, cinematic.\n[Shot 1] A wide shot" in styled, styled)
 check("the person in the text is tied to the picture", "<Subject 1>, the singer, turns" in styled, styled)
 check("also when only the face is named", "with <Subject 1>'s face filling" in h3.build_reference(
-          h3.build("A close-up, with the singer's face filling the frame."), ["singer"]))
+          h3.build("A close-up, with the singer's face filling the frame."), [("singer", "", "", "")]))
 check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
 check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
 
@@ -750,6 +833,25 @@ check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))
 check("LLM: LTX is still served its own", ask(ltx_flow)[1:] == (ltx_moves, 0))
 fresh = ask(h3_flow, llm_seed=1)
 check("LLM: a new set for H3 is written in one session", fresh[2] == 4 and all(map(h3_shaped, fresh[1])), fresh[2])
+
+
+class StageWriter(FakeWriter):
+    """Builds every card on the stage and none on the singer."""
+    def chat(self, system, user, **kw):
+        if system == lw._STAGE_A_SYSTEM:
+            return json.dumps({"subject": "a woman", "setting": "a stage", "references": [
+                {"id": "singer", "kind": "character", "name": "Singer", "prompt": "A woman."},
+                {"id": "stage", "kind": "scene", "name": "Stage", "prompt": "A stage."},
+                {"id": "lamp", "kind": "prop", "name": "Lamp", "prompt": "A lamp."}]})
+        ids = [int(x) for x in re.findall(r"segment_index (\d+)", user)]
+        return json.dumps([{"segment_index": i, "card": "c", "motion": "m", "reference_id": "stage"}
+                           for i in ids])
+
+
+lw._open_writer = lambda *a, **k: StageWriter()
+kept_refs = [r["id"] for r in lw.write_storyboard(sd, "fake")[2]["references"]]
+check("LLM: the singer stays on the sheet when no card uses them",
+      kept_refs == ["singer", "stage"], kept_refs)
 n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer = kept_io
 
 # ---- report ----------------------------------------------------------------

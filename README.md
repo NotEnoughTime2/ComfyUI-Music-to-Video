@@ -48,8 +48,8 @@ adapted to run on AMD GPUs with ROCm.
 - **[Spare footage](#7-video--resumable-memory-safe-batches):** every H3 clip is also saved
   untrimmed, so you can move a cut by hand.
 - **[Singing clips](#singing-clips-minimax-h3):** choose clips where the singer sings on camera.
-  They render with H3's ref2va model, lip-synced to the song and with reference pictures for the
-  singer and the place.
+  They render with H3's ref2va model, lip-synced to the song and with the pictures you choose from
+  the reference sheet, so the singer and the stage stay the same.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
@@ -518,9 +518,23 @@ of its own, and describe the shot yourself after a `|` if you like:
   `music_video_ALL_IN_ONE_MINIMAX.json` has both loaders. If you don't have the files and leave the
   boxes empty, delete the two loaders. With a merged file from
   `util_merge_h3_ref2va_turbo_lora.json`, bypass the **ref2va Turbo LoRA** node.
-- **Pictures:** the singer and the place come from the run's `references/` folder. The place is only
-  used when one of the clip's two cards is set there. Connect your own to `singer_image` and
-  `place_image` to use those instead.
+- **Pictures:** choose three to six from **THE REFERENCE SHEET** and write their numbers in
+  `reference_pictures`, for example `1, 5, 13`. They go to H3 with the start frame, which keeps the
+  singer, the stage and objects such as the microphone the same. They count from 1, left to right,
+  and the **SAVE the reference sheet** node lists them. Eight is the most.
+  - All places you choose are described to H3 as one place, seen from different positions. In a song
+    with several places, give clips their own pictures on a line of their own: `7-9: 2, 6`.
+  - H3 is told in a short line what each picture shows, such as "an unpopulated set reference". To use
+    your own words, write `5 = the empty stage seen from the crowd`. For pictures you connected, write
+    `singer 2 = the clothing worn by the singer` or `place 1 = the bar`.
+  - In an action you write in `singing_clips`, call the singer `<Subject 1>`. The place is `<Subject 2>`,
+    objects come after it, and `start frame` stands for the picture the clip begins on.
+  - Each picture adds render time. Clips that are already rendered stay as they are; delete a
+    `clip_NNN.mp4` to render it again with other pictures.
+  - Empty: one picture of the singer, and one of the place when one of the clip's two cards is set
+    there.
+  - Your own pictures: connect them to `singer_image` and `place_image`, one or a batch (ComfyUI's
+    batch images node). They replace the automatic choice and are added to the numbers you wrote.
 - **Joins:** the clip starts on the previous clip's last frame and its colours are matched to it.
   It does not aim for the next card. The clip after it continues from wherever it ended.
 - **Queues:** each queue loads only one of the two H3 models to save memory, so it stops where the

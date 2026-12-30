@@ -170,14 +170,61 @@ def _split_style(text):
     return match[1], text[match.end():]
 
 
+def _and(items):
+    """["a", "b", "c"] -> "a, b and c"."""
+    return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+
+
+def _object_phrase(name):
+    """"Chrome Microphone on Black Stand" -> "the chrome microphone on black stand"."""
+    name = re.sub(r"^(?:an?|the)\s+", "", _one_line(name), flags=re.I).lower()
+    return f"the {name or 'object'}"
+
+
+_CLOTHING = (r"(?:clothing|clothes|outfit|wardrobe|costume|jacket|coat|shirt|t-shirt|blouse|sweater|"
+             r"hoodie|vest|suit|dress|gown|skirt|jeans|trousers|pants|boots|shoes|hat|cap|scarf|gloves)")
+
+
+def is_clothing(text):
+    """True for "Worn Leather Jacket" and "the clothing worn by her", not "Jacket Pocket Contents"."""
+    head = re.split(r"\b(?:on|with|in|of|worn|for|from|above|under|behind|near|at)\b|[,.;:(]", re.sub(
+        r"^(?:(?:an?|the|same)\s+|worn\s+)+", "", _one_line(text), flags=re.I), maxsplit=1)[0]
+    return bool(re.search(rf"\b{_CLOTHING}(?: reference)?$", head.strip(), flags=re.I))
+
+
+_VIEWS = {"front": "front view", "three_quarter": "three-quarter view", "profile": "side profile",
+          "side": "side view", "back": "view from behind", "portrait": "head and shoulders",
+          "detail": "close detail", "in_hand": "held in a pair of hands", "wide": "wide view",
+          "reverse": "wide view from another side", "high": "view from above",
+          "eye_level": "eye-level view", "empty": "empty view"}
+
+
+def _picture_line(tag, kind, name, view, note, subject, nth):
+    """What one reference picture shows, so H3 can tell it from the others."""
+    if note:
+        return f"{tag} shows {note.rstrip('.')}."
+    view = _VIEWS.get(view, "")
+    more = f", {view}" if view else ""
+    if kind == "clothes":
+        return f"{tag} provides the clothing worn by {subject}: {_object_phrase(name)}{more}."
+    if kind == "place":
+        which = "another" if nth else "an"
+        return (f"{tag} is {which} unpopulated set reference"
+                + (f": {_object_phrase(name)}{more}." if name else f" of {subject}."))
+    if kind == "singer" and not view:
+        return f"{tag} is {'another' if nth else 'a'} picture of {subject}."
+    return f"{tag} shows {subject}{more}."
+
+
 def build_reference(prompt, pictures, words="", action="", language=""):
     """
     A prompt for H3's ref2va model, from a stored first/last-frame prompt, in the six
     sections of MiniMax's guide for it (ref-en.txt, next to the guide named above).
 
-    `pictures` names the reference pictures in order ("singer", "place"); the start
-    frame follows them. With `words` the clip is sung. There is no end card here, so
-    the text may not point at one.
+    `pictures` lists the reference pictures in order as (kind, name, view, note), with
+    "singer", "clothes", "place" or "prop" as the kind; the start frame follows them. A
+    note is the user's own description of the picture. With `words` the clip is sung.
+    There is no end card here, so the text may not point at one.
     """
     prompt = use_guide_terms(str(prompt or "").strip())
     if not is_h3_prompt(prompt):
@@ -189,15 +236,43 @@ def build_reference(prompt, pictures, words="", action="", language=""):
     style, text = _split_style(text)
     text = _one_line(action) or text[:1].upper() + text[1:]
 
-    tag = {kind: f"<Picture {n}>" for n, kind in enumerate([*pictures, "start"], 1)}
-    start, who, voice = tag["start"], "<Subject 1>", "<Subject 1> (S1)"
-    text = re.sub(r"<?\bPicture 1\b>?", start, text)
-    text = re.sub(r"<?\bPicture 2\b>?", "the end of the shot", text)
+    # Several pictures of one thing define one subject, as the guide asks. A clip is a
+    # single shot in a single place, so all its places are one.
+    tags, props = {"singer": [], "clothes": [], "place": []}, {}
+    for n, (kind, name, _view, _note) in enumerate(pictures, 1):
+        shown = tags[kind] if kind in tags else props.setdefault(_object_phrase(name), [])
+        shown.append(f"<Picture {n}>")
+    start, who, voice = f"<Picture {len(pictures) + 1}>", "<Subject 1>", "<Subject 1> (S1)"
+    place = "<Subject 2>" if tags["place"] else ""
+    objects = [(f"<Subject {n}>", name, shown)
+               for n, (name, shown) in enumerate(props.items(), 3 if place else 2)]
+    # The guide keeps these pictures inside the subject they define; each still gets its
+    # own sentence there, or H3 mixes them up.
+    about = {}
+    for n, (kind, name, view, note) in enumerate(pictures, 1):
+        subject = {"singer": who, "clothes": who, "place": place}.get(kind) or next(
+            tag for tag, _name, shown in objects if f"<Picture {n}>" in shown)
+        rows = about.setdefault(subject, [])
+        nth = tags[kind].index(f"<Picture {n}>") if kind in tags else 0
+        rows.append(" " + _picture_line(f"<Picture {n}>", kind, name, view, _one_line(note),
+                                        subject, nth))
+    about = {subject: "".join(rows) for subject, rows in about.items()}
+    # An action may name the pictures by the numbers H3 gets, so only stored text is mapped.
+    if _one_line(action):
+        text = re.sub(r"\bstart frame\b", start, text, flags=re.I)
+    else:
+        text = re.sub(r"<?\bPicture 1\b>?", start, text)
+        text = re.sub(r"<?\bPicture 2\b>?", "the end of the shot", text)
     text = re.sub(r"\bthe subject\b", who, text, flags=re.I)
     if who not in text:     # tie the person in the text to the one in the pictures
         text = _PERSON_RE.sub(lambda m: who + m[1] if m[1] else f"{who}, {m[0].lower()},",
                                text, count=1)
         text = text.replace(",,", ",").replace(",.", ".")
+    if place and (objects or len(tags["place"]) > 1):
+        text += f" The whole shot takes place in {place}."
+    for tag, name, _shown in objects:
+        text += (f" {tag}, {name}, belongs to the scene and is visible whenever the framing "
+                 "is wide enough to include it.")
     if words:
         # Lips that cannot be seen cannot follow the song; an own action decides for itself.
         sings = "sings" if _one_line(action) else "keeps the face in view and sings"
@@ -205,19 +280,27 @@ def build_reference(prompt, pictures, words="", action="", language=""):
 
     # A picture that only shows a person or a place is named inside that subject; only the
     # start frame is a picture in its own right.
-    defs = [f"{who} is the {'singer' if words else 'person'} in {tag.get('singer', start)}, with the "
-            "same face, skin, hair and clothes."]
+    defs = [f"{who} is the {'singer' if words else 'person'} in "
+            f"{_and(tags['singer'] or [start])}, with the "
+            "same face, skin, hair and clothes." + about.get(who, "")]
     summary = [f"The target video is one continuous shot of {who}"
-               + (" in <Subject 2>" if "place" in tag else "")
+               + (f" in {place}" if place else "")
+               + (" with " + _and([tag for tag, _name, _shown in objects]) if objects else "")
                + f" that begins on {start}."]
     keep = [f"{who} (appears in [Shot 1]): fully_preserved - the face, skin, hair and clothes "
             "stay the same."]
-    if "place" in tag:
-        defs.append(f"<Subject 2> is the place in {tag['place']}, with its layout, furnishings "
-                    "and materials.")
-        keep.append("<Subject 2> (appears in [Shot 1]): fully_preserved - the layout, "
+    if place:
+        seen = ", seen from different positions" if len(tags["place"]) > 1 else ""
+        defs.append(f"{place} is the place in {_and(tags['place'])}{seen}, with its layout, "
+                    "furnishings and materials." + about[place])
+        keep.append(f"{place} (appears in [Shot 1]): fully_preserved - the layout, "
                     "furnishings and materials stay the same.")
-    defs.append(f"{start} is the first frame of [Shot 1], carried over from the previous shot of "
+    for tag, name, shown in objects:
+        defs.append(f"{tag} is {name} in {_and(shown)}, with its shape, materials and colours."
+                    + about[tag])
+        keep.append(f"{tag} (appears in [Shot 1]): fully_preserved - the shape, materials and "
+                    "colours stay the same.")
+    defs.append(f"{start} is the continuity reference and the first frame of [Shot 1], carried over from the previous shot of "
                 "this same continuous scene.")
     keep.append(f"{start} ([Shot 1] first frame): fully_preserved - the shot continues from "
                 f"{start}, keeping its place, framing, colour temperature and light.")

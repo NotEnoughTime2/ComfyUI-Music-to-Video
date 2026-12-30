@@ -960,7 +960,9 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         idx = int(seg.get("segment_index", 0))
         animation_prompts.append(shots[idx]["motion"])
 
-    used = set(assignment.values())
+    # The singer stays on the sheet even when no card was built on them: singing and
+    # reference clips take their picture from there.
+    used = {*assignment.values(), *(r["id"] for r in plan["references"] if r["kind"] == "character")}
     references = [r for r in plan["references"] if r["id"] in used]
     return (card_prompts,
             animation_prompts,
