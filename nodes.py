@@ -2051,13 +2051,9 @@ class MusicVideoStatus:
                      "       Redo one card: set 'rerender_card' to its number, queue, set back to -1."]
         elif step == 3:
             missing = len(segments) - clips
-            queues = -(-missing // 4)   # the render nodes' default batch
             rows += [" All cards are rendered. Flip 'approve_cards' on if you have not yet.",
                      f" NEXT: {missing} video clip(s) still to render.",
-                     "       MiniMax H3 with --cache-none renders them all in one queue.",
-                     f"       Otherwise a queue renders 4 (clips_per_queue), so set the",
-                     f"       Queue batch count to ~{queues} and queue once -",
-                     "       finished clips are skipped, extra queues just do nothing."]
+                     *("       " + line for line in _CLIP_LIMITS_HELP)]
         elif step == 4:
             rows += [" NEXT: every clip is rendered. Queue once more to stitch them",
                      "       together with the song into the final video."]
@@ -2387,6 +2383,16 @@ def _segments_this_queue(segments_per_queue):
     if wanted > 0:
         return wanted
     return 999 if _outputs_freed_early() else 4
+
+
+# Which box limits what. The nodes that print this don't see the renderer's boxes.
+_CLIP_LIMITS_HELP = (
+    "One queue renders up to clips_per_queue clips (0 on MiniMax H3 = automatic).",
+    "The Queue batch count is how many queues run: clips left / clips_per_queue,",
+    "rounded up. Add one for each place singing or reference clips begin or end.",
+    "Extra queues do nothing, because finished clips are skipped.",
+    "max_clips limits the whole project: clips after that number never render.",
+)
 
 
 class StageMemoryCleaner:
@@ -6325,7 +6331,9 @@ class LTXSegmentsRender(ForceRerunMixin):
                                "transitions, cartoonish rendering, AI artifacts",
                 }),
                 "max_segments": ("INT", {"default": 999, "min": 1, "max": 999,
-                                         "tooltip": "Safety cap. Leave at 999 to render the whole song."}),
+                                         "tooltip": "Limits the whole project: clips after this "
+                                                    "number never render. Leave at 999 for the whole "
+                                                    "song. For one queue, use clips_per_queue."}),
             },
             "optional": {
                 "img_compression": ("INT", {"default": 18, "min": 0, "max": 50}),
@@ -7081,8 +7089,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 "scheduler": (comfy.samplers.KSampler.SCHEDULERS if comfy else ["simple"],
                               {"default": "simple"}),
                 "max_segments": ("INT", {"default": 999, "min": 1, "max": 999,
-                                         "tooltip": "Safety cap. Leave at 999 to render "
-                                                    "the whole song."}),
+                                         "tooltip": "Limits the whole project: clips after this "
+                                                    "number never render. Leave at 999 for the whole "
+                                                    "song. For one queue, use clips_per_queue."}),
             },
             "optional": {
                 "segments_per_queue": ("INT", {
@@ -7891,8 +7900,8 @@ class VideoSegmentStitcher(ForceRerunMixin):
             _safe_print(f"[VideoSegmentStitcher] Clip(s) {shown} have not been rendered. "
                         f"The final video will be {len(video_files)} of {expected} clips long, "
                         f"not the whole song.")
-            _safe_print(f"[VideoSegmentStitcher] Render the rest first: set the Queue batch "
-                        f"count to {expected} and queue once.")
+            _safe_print("[VideoSegmentStitcher] Queue again to render more. The FINAL CUT text "
+                        "below explains how many queues that takes.")
             _safe_print("[VideoSegmentStitcher] " + "!" * 60)
 
         # Every clip has to fill exactly the frames its segment owns, or each later
@@ -8002,9 +8011,8 @@ class VideoSegmentStitcher(ForceRerunMixin):
         if missing:
             shown = ", ".join(str(m + 1) for m in missing[:12]) + (", ..." if len(missing) > 12 else "")
             rows.append(f" NOT RENDERED : clip(s) {shown}")
-            rows.append(f"                {len(missing)} left; queue again to continue. At 4 per queue "
-                        f"(clips_per_queue)")
-            rows.append(f"                that takes a Queue batch count of ~{-(-len(missing) // 4)}")
+            rows.append(f"                {len(missing)} left; queue again to continue.")
+            rows += ["                " + line for line in _CLIP_LIMITS_HELP]
         if not indexed:
             rows.append(" WARNING      : these clips came from a shared output folder and are")
             rows.append("                NOT tied to this project - wire the clip saver in Part 3")
