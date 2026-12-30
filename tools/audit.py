@@ -279,8 +279,8 @@ if shutil.which("ffmpeg"):
 
     def finish(*done):
         for i in done:
-            open(os.path.join(rrun, "clips", "clip_%03d.mp4" % i), "wb").write(b"x")
-            Image.new("RGB", (32, 32)).save(os.path.join(rrun, "clips", "handoff_%03d.png" % i))
+            open(os.path.join(rrun, "clips", "clip_%03d.mp4" % (i + 1)), "wb").write(b"x")
+            Image.new("RGB", (32, 32)).save(os.path.join(rrun, "clips", "handoff_%03d.png" % (i + 1)))
 
     def lazy(**kw):
         return MM.check_lazy_status(rdata, rrun, singing_clips="2", reference_clips="3", **kw)
@@ -356,7 +356,7 @@ if shutil.which("ffmpeg"):
     tail_ = q3["song4"]["inputs"]["audio"]["waveform"]
     check("the last clip gets silence after the song ends", float(tail_[0, 0, -1]) == 0
           and abs(tail_.shape[-1] / 48000 - q3["cond4"]["inputs"]["length"] / 24 - 1) < 1e-4)
-    os.remove(os.path.join(rrun, "clips", "clip_003.mp4"))
+    os.remove(os.path.join(rrun, "clips", "clip_004.mp4"))
     q4, plan4 = queue("all", "")
     check("a singing clip without words becomes a reference clip", saved(q4) == [3, 4]
           and "song3" not in q4 and "song4" in q4 and "singing clip(s) 4:" in plan4, plan4[-500:])
@@ -393,7 +393,62 @@ for spare in ("whole clip", None):
                                "can fail without losing the clip"),
           open(saved).read() == "cut clip" and os.path.isfile(full) == bool(spare)
           and os.listdir(os.path.dirname(saved)) == ["clip_003.mp4"])
+
+# ---- 4d. cards and clips count from 1, runs begun before that from 0 ---------
+three_segs = json.dumps({"segments": segs[:3], "card_count": 4})
+pics = torch.zeros((4, 8, 8, 3))
+for first in (1, 0):
+    label = "files count from %d: " % first
+    rdn = tempfile.mkdtemp(prefix="audit_count_")
+    os.makedirs(os.path.join(rdn, "cards"))
+    if first == 0:
+        from PIL import Image
+        Image.new("RGB", (8, 8)).save(os.path.join(rdn, "cards", "card_0000.png"))
+    # 0 is what workflows saved before the change hold in card_index.
+    said = cm["StoryboardCardSaver"]().save_card(pics, first, three_segs, rdn)["result"][0]
+    names = lambda sub: sorted(os.listdir(os.path.join(rdn, sub)))
+    check(label + "card files", names("cards") == ["card_%04d.png" % (i + first) for i in range(4)],
+          names("cards"))
+    check(label + "the card report counts from 1", "[1, 2, 3, 4]" in said, said)
+    check(label + "an older run says so", ("counted from 0" in said) == (first == 0), said)
+    deck_, found, listing = cm["StoryboardCardLoader"]().load_cards(three_segs, rdn)["result"]
+    check(label + "the whole deck loads", found == 4 and "MISSING" not in listing, listing)
+
+    def clips_left():
+        left, done_ = cm["MiniMaxSegmentsRender"]._split_segments(segs[:3], rdn, True)
+        return [i for i, _seg in left], done_
+    saver = cm["SegmentVideoSaver"]()
+    for number in (1, 2, 1):              # the first clip again: a redo in place
+        said = saver.save_segment(FakeVideo("v"), rdn, number, storyboard_data=three_segs,
+                                  last_frame=pics[:1])["result"][2]
+    check(label + "clip files", names("clips") == sorted(
+        "%s_%03d.%s" % (kind, i + first, ext) for i in range(2)
+        for kind, ext in (("clip", "mp4"), ("handoff", "png"))), names("clips"))
+    check(label + "the saver counts from 1", "CLIP SAVED   1 of 3" in said
+          and "MISSING: clip(s) 3" in said, said)
+    check(label + "finished clips are found", clips_left() == ([2], [0, 1]), clips_left())
+    check(label + "the next clip starts on the last frame", n._load_handoff(rdn, 1) is not None)
+    os.remove(os.path.join(rdn, "clips", "clip_%03d.mp4" % first))
+    check(label + "deleting the first clip redoes only that one",
+          clips_left() == ([0, 2], [1]), clips_left())
+    board_ = n._board_rows(segs[:3], [], rdn)
+    check(label + "the clip table finds its files", [r["status"] for r in board_]
+          == ["pending", "done", "pending"], board_)
 n.ComfyInputImpl = real_input
+listed = cm["SegmentTable"]().build_table(three_segs, tempfile.mkdtemp())["result"][0]
+check("the clip table counts cards from 1", "1->2" in listed and "3->4" in listed
+      and "0->" not in listed, listed)
+prompter = cm["DynamicCardBatchPrompter"]()
+four = json.dumps(["a", "b", "c", "d"])
+check("the card prompter counts from 1", [prompter.get_prompt(four, i)[:2] for i in (1, 4, 9)]
+      == [("a", 1), ("d", 4), ("d", 4)] and prompter.get_prompt(four, 1, 3)[0] == "c")
+check("the card selector counts from 1", cm["StoryboardCardSelector"]().select_card(
+    json.dumps({"segments": segs[:3]}), four, 2)[:2] == (2, "b"))
+pair = cm["KeyframePairBatcher"]().get_pair(pics, four, three_segs, 3)["result"]
+check("the pair batcher counts from 1", pair[7] == 3 and pair[5]
+      and "card 3  ->  card 4" in pair[6], pair[6])
+check("a saved card sheet is renumbered once", n._count_from_one("[CARD 000] x [CARD 001]")
+      == "[CARD 001] x [CARD 002]" == n._count_from_one("[CARD 001] x [CARD 002]"))
 
 if shutil.which("ffmpeg") and shutil.which("ffprobe"):
     def ff(*args):
@@ -401,8 +456,9 @@ if shutil.which("ffmpeg") and shutil.which("ffprobe"):
 
     three = song[:3]
     want = [n._segment_frames(seg, 24)[1] for seg in three]
-    for label, lengths in (("exact clips are joined", want),
-                           ("short and long clips are fitted", [141, 158, 141])):
+    for label, lengths, start in (("exact clips are joined", want, 1),
+                                  ("short and long clips are fitted", [141, 158, 141], 1),
+                                  ("a run counted from 0 is joined", want, 0)):
         rd9 = tempfile.mkdtemp(prefix="audit_join_")
         os.makedirs(os.path.join(rd9, "clips"))
         wav = os.path.join(rd9, "song.wav")
@@ -410,11 +466,11 @@ if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         for i, count in enumerate(lengths):
             ff("-f", "lavfi", "-i", "testsrc=s=64x64:r=24", "-f", "lavfi", "-i", "sine=300",
                "-frames:v", str(count), "-t", str(count / 24), "-pix_fmt", "yuv420p",
-               os.path.join(rd9, "clips", "clip_%03d.mp4" % i))
+               os.path.join(rd9, "clips", "clip_%03d.mp4" % (i + start)))
         final = cm["VideoSegmentStitcher"]().stitch_videos(
             wav, "video", "x", "final.mp4", storyboard_data=json.dumps({"segments": three}),
             run_dir=rd9)["result"][0]
-        got = [n._probe_video_frames(os.path.join(rd9, "segments", "segment_%03d.mp4" % i))
+        got = [n._probe_video_frames(os.path.join(rd9, "segments", "segment_%03d.mp4" % (i + start)))
                for i in range(3)]
         check("final cut: %s" % label, [g and g[0] for g in got] == want
               and n._probe_video_frames(final)[0] == sum(want), (got, want))
@@ -566,7 +622,7 @@ check("H3 is requested while clips are missing",
       == ["model", "clip", "video_vae", "audio_vae"])
 os.makedirs(os.path.join(rd8, "clips"))
 for i in range(9):
-    open(os.path.join(rd8, "clips", "clip_%03d.mp4" % i), "wb").write(b"x")
+    open(os.path.join(rd8, "clips", "clip_%03d.mp4" % (i + 1)), "wb").write(b"x")
 check("H3 is not requested for a finished song",
       MM.check_lazy_status(storyboard_data=long_song, run_dir=rd8) == [])
 
@@ -683,11 +739,11 @@ def ask(flow, **kw):
 
 
 ltx_cards, ltx_moves, _ = ask(ltx_flow)
-check("LLM: LTX gets the model's plain motion", ltx_moves == ["idea0", "idea1", "idea2"], ltx_moves)
+check("LLM: LTX gets the model's plain motion", ltx_moves == ["idea1", "idea2", "idea3"], ltx_moves)
 h3_cards, h3_moves, used = ask(h3_flow)
 check("LLM: H3 for saved cards rewrites only the motion", h3_cards == ltx_cards and used == 2, used)
 check("LLM: every H3 clip sees its first and last card",
-      all("CARD%d to CARD%d" % (i, i + 1) in m.replace(".", "") for i, m in enumerate(h3_moves)), h3_moves)
+      all("CARD%d to CARD%d" % (i + 1, i + 2) in m.replace(".", "") for i, m in enumerate(h3_moves)), h3_moves)
 check("LLM: H3 format, one shot label", all(h3_shaped(m) and m.count("[Shot") == 1 for m in h3_moves))
 check("LLM: H3 pass is told what the subjects look like", FakeWriter.subjects)
 check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))

@@ -75,13 +75,14 @@ function boardElement(node) {
 
 function thumb(row, which) {
   const box = document.createElement("div");
-  const index = which === "first" ? row.cardA : row.cardB;
+  // Rows hold positions from 0; people count from 1.
+  const number = (which === "first" ? row.cardA : row.cardB) + 1;
   const url = viewURL(row[which]);
   if (url) {
     const img = document.createElement("img");
     img.src = url;
     img.loading = "lazy";
-    img.title = `card ${index}`;
+    img.title = `card ${number}`;
     Object.assign(img.style, { width: "72px", borderRadius: "2px", display: "block" });
     box.appendChild(img);
   } else {
@@ -95,7 +96,7 @@ function thumb(row, which) {
   }
   const caption = document.createElement("div");
   caption.style.color = "#6b7686";
-  caption.textContent = `card ${index}${which === "first" ? " (first)" : " (last)"}`;
+  caption.textContent = `card ${number}${which === "first" ? " (first)" : " (last)"}`;
   box.appendChild(caption);
   return box;
 }
@@ -142,7 +143,7 @@ function drawBoard(node) {
     const label = document.createElement("div");
     label.style.color = style.color;
     label.style.whiteSpace = "pre";
-    label.textContent = `seg ${row.i + 1}\n${style.label}`;
+    label.textContent = `clip ${row.i + 1}\n${style.label}`;
     line.appendChild(label);
 
     line.appendChild(thumb(row, "first"));

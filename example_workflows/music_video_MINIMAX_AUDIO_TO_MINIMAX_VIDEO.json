@@ -996,7 +996,7 @@
         "Node name for S&R": "StoryboardCardSaver"
       },
       "widgets_values": [
-        0,
+        1,
         ""
       ],
       "title": "7. SAVE the deck into the run",

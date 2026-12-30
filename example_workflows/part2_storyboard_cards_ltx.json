@@ -682,7 +682,7 @@
         "Node name for S&R": "StoryboardCardSaver"
       },
       "widgets_values": [
-        0,
+        1,
         ""
       ],
       "title": "Save deck into this run's folder",

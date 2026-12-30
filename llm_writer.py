@@ -465,7 +465,7 @@ def _song_brief(data, max_segments=60):
         lyric = seg.get("lyrics") or "(instrumental)"
         lines.append(
             "  [{idx:03d}] {start:6.2f}-{end:6.2f}s  {section:<18} e={energy:<5} {lyric}".format(
-                idx=seg.get("segment_index", 0),
+                idx=int(seg.get("segment_index", 0)) + 1,
                 start=float(seg.get("start_time", 0.0)),
                 end=float(seg.get("end_time", 0.0)),
                 section=str(seg.get("section_label", "") or "-")[:18],
@@ -575,13 +575,13 @@ def _song_shape(segments):
     """The whole song's loudness in a few lines. Shots are written in batches, and
     a batch alone does not show where the song's biggest moments are."""
     return ("SONG SHAPE (segment: section, energy; 1.0 is the loudest)\n" + "\n".join(
-        f"  {seg.get('segment_index', n)}: {seg.get('section_label') or '-'}, "
+        f"  {int(seg.get('segment_index', n)) + 1}: {seg.get('section_label') or '-'}, "
         f"{seg.get('local_energy', '-')}" for n, seg in enumerate(segments)))
 
 
 def _cards_before(shots, first_index, count=3):
     """The cards just before a batch, so held framing carries across batches."""
-    rows = [f"  {i}: {shots[i]['card'][:260]}"
+    rows = [f"  {i + 1}: {shots[i]['card'][:260]}"
             for i in range(first_index - count, first_index) if i in shots]
     return ("CARDS JUST BEFORE THESE (already written, for framing only)\n" + "\n".join(rows)
             if rows else "")
@@ -608,12 +608,12 @@ def _plan_summary(plan, follow_song=False):
 
 
 def _batch_brief(segments):
-    lines = ["SEGMENTS"]
+    lines = ["SEGMENTS (counted as the director counts: number 5 is clip 5 and opens on card 5)"]
     for seg in segments:
         lines.append(
             "  segment_index {idx}: {start:.2f}-{end:.2f}s ({dur:.1f}s), {section}, "
             "energy {energy}\n    lyrics: {lyric}".format(
-                idx=seg.get("segment_index", 0),
+                idx=int(seg.get("segment_index", 0)) + 1,
                 start=float(seg.get("start_time", 0.0)),
                 end=float(seg.get("end_time", 0.0)),
                 dur=float(seg.get("duration", 0.0)),
@@ -639,10 +639,10 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
         if not card or not motion:
             continue
 
-        # Trust the stated index when it is one we asked for; small models
-        # sometimes renumber from zero, so fall back to arrival order.
+        # Trust the stated number when it is one we asked for; small models
+        # sometimes renumber the batch, so fall back to arrival order.
         try:
-            idx = int(raw.get("segment_index"))
+            idx = int(raw.get("segment_index")) - 1
         except (TypeError, ValueError):
             idx = None
         if idx not in expected_indices:
@@ -657,7 +657,7 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
 
     missing = [i for i in expected_indices if i not in out]
     if missing:
-        raise ValueError(f"no usable entry for segment(s) {missing}")
+        raise ValueError(f"no usable entry for clip(s) {[i + 1 for i in missing]}")
     return out
 
 
@@ -734,7 +734,7 @@ def _h3_brief(positions, segments, cards, references=None):
             "  segment_index {idx}: {dur:.1f}s, {section}, energy {energy}\n"
             "    Picture 1: {first}\n    Picture 2: {last}\n"
             "    lyric: {lyric}\n    rough idea: {idea}".format(
-                idx=i, dur=float(seg.get("duration", 0.0)),
+                idx=i + 1, dur=float(seg.get("duration", 0.0)),
                 section=str(seg.get("section_label", "") or "-"),
                 energy=seg.get("local_energy", "-"),
                 first=_clean(cards[i]), last=_clean(cards[min(i + 1, len(cards) - 1)]),
@@ -758,7 +758,7 @@ def _validate_stage_c(obj, positions, strict):
         if not text:
             continue
         try:
-            idx = int(raw.get("segment_index"))
+            idx = int(raw.get("segment_index")) - 1
         except (TypeError, ValueError):
             idx = None
         if idx not in positions:
@@ -766,15 +766,15 @@ def _validate_stage_c(obj, positions, strict):
         if idx is None or idx in out:
             continue
         if strict and not h3_prompt.names_camera_move(text):
-            raise ValueError(f"clip {idx} names no camera movement from MiniMax's list")
+            raise ValueError(f"clip {idx + 1} names no camera movement from MiniMax's list")
         if strict and re.search(r"<Subject|\(S\d", text):
-            raise ValueError(f"clip {idx} uses a tag from another H3 mode")
+            raise ValueError(f"clip {idx + 1} uses a tag from another H3 mode")
         if strict and re.search(r"\b(cuts to|\[Shot 2\])", text, re.I):
-            raise ValueError(f"clip {idx} contains a cut")
+            raise ValueError(f"clip {idx + 1} contains a cut")
         out[idx] = (text, _clean(raw.get("soundscape"), 400))
     missing = [i for i in positions if i not in out]
     if missing:
-        raise ValueError(f"no usable entry for clip(s) {missing}")
+        raise ValueError(f"no usable entry for clip(s) {[i + 1 for i in missing]}")
     return out
 
 
@@ -798,11 +798,11 @@ def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
                 got = _validate_stage_c(extract_json(reply), positions, strict=attempt == 0)
                 break
             except Exception as exc:
-                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]}: {exc}. "
+                _safe_print(f"[LLMWriter] H3 clips {positions[0] + 1}-{positions[-1] + 1}: {exc}. "
                             + ("Asking the model once more." if attempt == 0 else "Giving up."))
         if got is None:
             raise LLMUnavailable("The model could not write the MiniMax H3 prompts for clips "
-                                 f"{positions[0]}-{positions[-1]}.")
+                                 f"{positions[0] + 1}-{positions[-1] + 1}.")
         for i in positions:
             description, soundscape = got[i]
             prompts.append(h3_prompt.build(
@@ -923,14 +923,14 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                     got = _validate_stage_b(extract_json(reply), indices, valid_ref_ids)
                     break
                 except Exception as exc:
-                    _safe_print(f"[LLMWriter] Segments {indices[0]}-{indices[-1]} "
+                    _safe_print(f"[LLMWriter] Cards {indices[0] + 1}-{indices[-1] + 1} "
                                 f"attempt {attempt + 1} unusable ({exc}).")
             if got is None:
                 raise LLMUnavailable(
-                    f"The model could not write segments {indices[0]}-{indices[-1]}. "
+                    f"The model could not write cards {indices[0] + 1}-{indices[-1] + 1}. "
                     "Try a larger model, or switch prompt_writer back to the rule tables.")
             shots.update(got)
-            _safe_print(f"[LLMWriter] Wrote segments {indices[0]}-{indices[-1]} "
+            _safe_print(f"[LLMWriter] Wrote cards {indices[0] + 1}-{indices[-1] + 1} "
                         f"({len(shots)}/{len(work)}).")
 
         if h3:
@@ -952,7 +952,7 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         source = shots.get(i, {})
         card = source.get("card") or ""
         if not card:
-            raise LLMUnavailable(f"No card prompt was produced for card {i}.")
+            raise LLMUnavailable(f"No card prompt was produced for card {i + 1}.")
         card_prompts.append(card)
         assignment[str(i)] = source.get("reference_id") or character_id
 
