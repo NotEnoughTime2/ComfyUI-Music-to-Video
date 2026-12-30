@@ -206,6 +206,9 @@ The song analysis, the LLM-written prompts, the reference sheets and every card 
 This also works after a restart and with ComfyUI's `--cache-none`. Two things to know:
 
 - Keep the seed of the card node on **fixed**. On *increment* every queue asks for new cards.
+- **REGENERATE everything up to this stop** on STOP 1 transcribes the song again and writes new
+  prompts under a new `llm_seed`, on every queue while STOP 1 is paused. It has no effect once
+  you approve, so what you read is what renders.
 - **RERUN this step** on a node ignores its saved result. Deleting the folder resets everything.
 
 ### Requirements

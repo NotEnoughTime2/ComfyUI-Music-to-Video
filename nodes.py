@@ -2612,7 +2612,14 @@ class SongTimelineReview(ForceRerunMixin):
                     "label_on": ">>> APPROVED - saves the run, continue",
                     "label_off": "*** PAUSED - NOTHING IS SAVED YET ***",
                 }),
-                "force_rerun": FORCE_RERUN_INPUT,
+                "force_rerun": ("BOOLEAN", {
+                    "default": False,
+                    "label_on": "REGENERATE everything up to this stop",
+                    "label_off": "use saved lyrics and prompts",
+                    "tooltip": "On, and still paused: each queue listens to the song again and "
+                               "writes new prompts with a new llm_seed. It does nothing once "
+                               "approved, so the prompts you read here are the ones rendered.",
+                }),
                 "storyboard_data": ("STRING", {"forceInput": True}),
             },
             "optional": {
@@ -2696,6 +2703,8 @@ class SongTimelineReview(ForceRerunMixin):
             hints = [
                 " HOW TO RETIME : type per-clip seconds into 'clip_durations',",
                 "                 e.g.  6, 6, 8, 5.5, 10   (anything left off keeps the auto length)",
+                " TO REDO       : turn on 'REGENERATE everything up to this stop' for new lyrics",
+                "                 and prompts. Leave it paused and queue again.",
                 " In the all-in-one, the project folder, cards and clips wait until this is",
                 " APPROVED.",
                 " In Part 1 this queue IS saved, in its own run folder, and Part 2 can open it.",
