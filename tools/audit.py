@@ -566,6 +566,21 @@ for who, short in (("a lone driver, eyes on the horizon", "the lone driver"),
                    ("A young woman with long black curls", "the young woman"),
                    ("", "the subject")):
     check("subject phrase: %r" % who, h3.subject_phrase(who) == short, h3.subject_phrase(who))
+for said, meant in (("The camera cranes downward with small amplitude at slow speed",
+                     "pedestals down with small amplitude at slow speed"),
+                    ("The camera pushes forward with medium amplitude at slow speed",
+                     "pushes in at slow speed"),
+                    ("The camera retreats slowly to keep him", "pulls out slowly to keep him"),
+                    ("The camera slowly pulls back, revealing him", "slowly pulls out, revealing"),
+                    ("The camera tilts slightly upward, tracking", "tilts up slightly, tracking"),
+                    ("The camera trucks in quickly with large amplitude",
+                     "pushes in quickly with large amplitude"),
+                    ("The camera orbits left around her", "arcs left around her"),
+                    ("The camera arcs right slowly with small amplitude",
+                     "arcs right slowly with small amplitude"),
+                    ("The camera moves in a slow arc", "moves in a slow arc"),
+                    ("He pulls back from the camera", "He pulls back from the camera")):
+    check("guide terms: %r" % said, meant in h3.use_guide_terms(said), h3.use_guide_terms(said))
 check("camera pushes in when the framing tightens", "pushes in" in h3.camera_move(1, 5, 0))
 check("camera pulls out when the framing widens", "pulls out" in h3.camera_move(5, 1, 0))
 

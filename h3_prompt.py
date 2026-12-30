@@ -31,7 +31,7 @@ pans left / pans right: the camera stays in place and pivots horizontally
 trucks left / trucks right: the camera moves sideways
 tilts up / tilts down: the camera stays in place and pivots vertically
 pedestals up / pedestals down: the whole camera moves up / down
-moves in an arc shot: the camera curves around the subject
+arcs left / arcs right: the camera moves in a curve around the subject
 follows in a tracking shot: the camera follows a moving subject
 holds a static shot: nothing about the camera moves
 shakes slightly / shakes strongly: slight / strong camera shake
@@ -41,11 +41,36 @@ rolls clockwise / rolls counterclockwise: the camera turns around the lens axis"
 _CAMERA_RE = re.compile(
     r"\b(zoom(s|ing)? (in|out)|push(es|ing)? in|pull(s|ing)? out|"
     r"pan(s|ning)? (left|right)|truck(s|ing)? (left|right)|tilt(s|ing)? (up|down)|"
-    r"pedestal(s|ing)? (up|down)|arc shot|orbit(s|ing)?|tracking shot|static shot|"
+    r"pedestal(s|ing)? (up|down)|arc shot|(arc|orbit)(s|ing)?|tracking shot|static shot|"
     r"shak(es|ing) (slightly|strongly)|pov|roll(s|ing)? (clockwise|counterclockwise))\b", re.I)
 
 _LANDING = ("By the end of the shot the pose, spacing and composition settle into those "
             "established by Picture 2.")
+
+
+# Film-set words a writer falls back to, and the guide's term for the same move.
+_ADVERB = r"((?:\s+(?:slowly|slightly|gently|steadily|smoothly|quickly|then))?)"
+_SYNONYMS = [(re.compile(r"\b(camera" + _ADVERB + r"\s+)" + verb, re.I), r"\1" + term)
+             for verb, term in (
+    (r"(?:cranes|lowers|sinks|pushes)" + _ADVERB + r"\s+down(?:wards?)?\b", r"pedestals down\3"),
+    (r"(?:cranes|rises|lifts)" + _ADVERB + r"\s+up(?:wards?)?\b", r"pedestals up\3"),
+    (r"(?:pushes|moves|glides|dollies|cranes|trucks)" + _ADVERB + r"\s+(?:forwards?|in)\b(?! an?\b)",
+     r"pushes in\3"),
+    (r"(?:pulls|moves|glides|dollies|cranes|trucks)" + _ADVERB + r"\s+(?:back(?:wards?)?|out)\b",
+     r"pulls out\3"),
+    (r"retreats\b", "pulls out"),
+    (r"orbits" + _ADVERB + r"\s+(left|right)\b", r"arcs \4\3"),
+    (r"tilts" + _ADVERB + r"\s+up(?:wards?)?\b", r"tilts up\3"),
+    (r"tilts" + _ADVERB + r"\s+down(?:wards?)?\b", r"tilts down\3"),
+)]
+
+
+def use_guide_terms(text):
+    """The same camera move in MiniMax's words: "cranes downward" -> "pedestals down"."""
+    for pattern, term in _SYNONYMS:
+        text = pattern.sub(term, text)
+    # The guide leaves medium amplitude and speed out.
+    return re.sub(r"\s+(?:with medium amplitude|at (?:medium|normal) speed)\b", "", text)
 
 
 def names_camera_move(text):
@@ -80,6 +105,7 @@ def build(description, soundscape="", music=""):
     """The three fields, from a description with or without its shot label."""
     text = re.sub(r"^\W*(integrated_multimodal_description:)?\s*(\[Shot 1\])?\s*", "",
                   _one_line(description), flags=re.I)
+    text = use_guide_terms(text)
     text = re.sub(r"<(Picture \d+)>", r"\1", text)      # the guide's spelling for two frames
     if "Picture 2" not in text:
         text = f"{text.rstrip()} {_LANDING}"
@@ -90,7 +116,7 @@ def build(description, soundscape="", music=""):
 
 def finish(prompt, seconds):
     """What H3 is sent. A prompt from an older run gets the fields here."""
-    prompt = str(prompt or "").strip()
+    prompt = use_guide_terms(str(prompt or "").strip())
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
     return ("How the reference pictures align with the target video \u2014 Picture 1 (from Shot 1) "
@@ -107,7 +133,7 @@ def build_reference(prompt, pictures, words="", action=""):
     are the ones that gave steady lip-sync in tests: a bare description leaves the
     lips still. There is no end card here, so the text may not point at one.
     """
-    prompt = str(prompt or "").strip()
+    prompt = use_guide_terms(str(prompt or "").strip())
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
     text, _, rest = prompt[len(DESCRIPTION):].partition(SOUNDSCAPE)
@@ -196,9 +222,9 @@ def describe_music(music, energy=None):
 # The rule tables' version of a motion prompt.
 
 # When the framing barely changes between the two cards, the camera is free.
-_LEVEL_MOVES = ("trucks right", "moves in an arc shot around {subject}", "trucks left",
+_LEVEL_MOVES = ("trucks right", "arcs left around {subject}", "trucks left",
                 "holds a static shot on {subject}", "follows {subject} in a tracking shot",
-                "pans right", "pedestals up", "pans left")
+                "arcs right around {subject}", "pedestals up", "pans left")
 # Without anyone in frame there is nobody to circle or follow.
 _EMPTY_MOVES = ("trucks right", "pedestals up", "pans left", "holds a static shot",
                 "trucks left", "tilts up", "pans right", "pedestals down")

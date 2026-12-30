@@ -703,8 +703,8 @@ How to write "description":
   hands." Choose the move that leads from the first framing to the second. Use only
   these terms:
 """ + "\n".join("    " + row for row in h3_prompt.CAMERA_GUIDE.split("\n")) + """
-- Say where a larger move ends: "... moves in an arc shot to the left around the
-  singer until she faces the camera".
+- Say where a larger move ends: "... arcs left with large amplitude at slow
+  speed around the singer until she faces the camera".
 - Introduce each person with a short phrase that identifies them on sight, then their
   hair, clothes and position: "the young woman with long black curls, in a patterned
   shirt and brown corduroy trousers, stands left of the microphone". Take the details
@@ -712,8 +712,11 @@ How to write "description":
   every clip. After that write "the young woman" or "she", never "the subject".
   What is not named can change during the clip. Do the same for key objects.
 - No tags such as <Subject 1> or (S1). They belong to other H3 modes.
-- Amplitude is "with small amplitude" or "with large amplitude", speed is "at slow
-  speed" or "at fast speed". Leave either out when it is medium or normal.
+- Give every move both: amplitude is "with small amplitude" or "with large amplitude",
+  speed is "at slow speed" or "at fast speed". Only a static shot, a POV and a shake go
+  without.
+- One camera move per clip. Two directions in one shot cancel each other out, so pick
+  the one that leads to Picture 2 and let the subject and the light do the rest.
 - Concrete things a camera can see. No mood words, no lyrics quoted, no dialogue.
 - Present tense. Write "Picture 1" and "Picture 2" exactly like that.
 """
@@ -749,7 +752,7 @@ def _validate_stage_c(obj, positions, strict):
     entries = [raw for raw in obj if isinstance(raw, dict)]
     out = {}
     for position, raw in enumerate(entries):
-        text = _clean(raw.get("description"), 1800)
+        text = h3_prompt.use_guide_terms(_clean(raw.get("description"), 1800))
         if len(text) == 1800 and ". " in text:
             text = text[:text.rfind(". ") + 1]
         if not text:
@@ -795,8 +798,8 @@ def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
                 got = _validate_stage_c(extract_json(reply), positions, strict=attempt == 0)
                 break
             except Exception as exc:
-                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]} "
-                            f"attempt {attempt + 1} unusable ({exc}).")
+                _safe_print(f"[LLMWriter] H3 clips {positions[0]}-{positions[-1]}: {exc}. "
+                            + ("Asking the model once more." if attempt == 0 else "Giving up."))
         if got is None:
             raise LLMUnavailable("The model could not write the MiniMax H3 prompts for clips "
                                  f"{positions[0]}-{positions[-1]}.")
