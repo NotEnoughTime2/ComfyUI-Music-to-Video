@@ -4,9 +4,10 @@
  * The "project" list on "Save the run": start a new project or continue one.
  *
  * The all-in-one workflow queues several times for one project, so "new project"
- * can only hold for the first of those queues. Just before a queue is sent, it is
- * swapped for the name of the folder that queue will create. Every later queue,
- * and every further one of a batch, then carries that same name.
+ * has to mean the same project for all of them. Just before the first queue is sent,
+ * a folder name is reserved, and every queue carries that name. The list itself only
+ * shows it once the folder exists: nothing is saved while STOP 1 is paused, and a name
+ * shown before that looks like a project that went missing.
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
@@ -48,6 +49,22 @@ function choose(node, widget, value) {
   node.setDirtyCanvas?.(true, true);
 }
 
+// The reserved name lives in the node's properties, so it survives a page reload.
+const RESERVED = "gap_new_project";
+const reserved = (node) => node.properties?.[RESERVED] || "";
+function reserve(node, name) {
+  node.properties = node.properties || {};
+  if (name) node.properties[RESERVED] = name;
+  else delete node.properties[RESERVED];
+}
+
+// The folder exists now: show it, unless something else was picked meanwhile.
+function showCreated(node, widget) {
+  const name = reserved(node);
+  reserve(node, "");
+  if (name && widget.value === NEW_PROJECT) choose(node, widget, name);
+}
+
 async function refreshChoices() {
   const nodes = (app.graph?.nodes || []).filter((n) => n.comfyClass === NODE);
   if (!nodes.length) return;
@@ -58,7 +75,9 @@ async function refreshChoices() {
     if (!Array.isArray(values)) return;
     for (const node of nodes) {
       const widget = find(node, "project");
-      if (widget) setChoices(widget, values);
+      if (!widget) continue;
+      setChoices(widget, values);
+      if (values.includes(reserved(node))) showCreated(node, widget);
     }
   } catch (err) {
     console.error("[VideoClipMaker] could not refresh the project list:", err);
@@ -88,8 +107,11 @@ app.registerExtension({
       project.beforeQueued = () => {
         if (project.value !== NEW_PROJECT) return;
         if (find(node, "run_mode")?.value === RUN_MODE_NEW) return;
-        choose(node, project, newFolderName(find(node, "project_name")?.value));
+        if (!reserved(node)) reserve(node, newFolderName(find(node, "project_name")?.value));
       };
+      project.serializeValue = () =>
+        (project.value === NEW_PROJECT && find(node, "run_mode")?.value !== RUN_MODE_NEW &&
+          reserved(node)) || project.value;
 
       // A new name has always meant a new project, so typing one still does that.
       const name = find(node, "project_name");
@@ -98,10 +120,22 @@ app.registerExtension({
         name.callback = function (value, ...rest) {
           const out = callback?.call(this, value, ...rest);
           const current = String(project.value).replace(/__\d{8}-\d{6}__[0-9a-f]{6}$/, "");
-          if (safeName(value) !== current) choose(node, project, NEW_PROJECT);
+          if (safeName(value) !== current) {
+            reserve(node, "");
+            choose(node, project, NEW_PROJECT);
+          }
           return out;
         };
       }
+      return result;
+    };
+
+    const onExecuted = nodeType.prototype.onExecuted;
+    nodeType.prototype.onExecuted = function (message, ...rest) {
+      const result = onExecuted?.call(this, message, ...rest);
+      const project = find(this, "project");
+      const text = [message?.text ?? ""].flat().join("");
+      if (project && reserved(this) && text.includes(reserved(this))) showCreated(this, project);
       return result;
     };
 

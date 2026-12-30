@@ -1727,8 +1727,8 @@ class StoryboardProjectSave:
                 "reference_plan": ("STRING", {"forceInput": True}),
                 "project": ([NEW_PROJECT] + _list_runs(), {
                     "default": NEW_PROJECT,
-                    "tooltip": "New project: the next queue starts a fresh folder, and this box "
-                               "then shows its name so the following queues continue in it. Set "
+                    "tooltip": "New project: a fresh folder is made once STOP 1 is approved. This "
+                               "box then shows its name, and the following queues continue in it. Set "
                                "it back to new project to start over; nothing in the old folder "
                                "is touched. Or pick an existing project to continue that one. "
                                "Only used when run_mode is 'use the project chosen below'.",
@@ -2696,7 +2696,8 @@ class SongTimelineReview(ForceRerunMixin):
             hints = [
                 " HOW TO RETIME : type per-clip seconds into 'clip_durations',",
                 "                 e.g.  6, 6, 8, 5.5, 10   (anything left off keeps the auto length)",
-                " In the all-in-one, cards and clips wait here until this is APPROVED.",
+                " In the all-in-one, the project folder, cards and clips wait until this is",
+                " APPROVED.",
                 " In Part 1 this queue IS saved, in its own run folder, and Part 2 can open it.",
                 " Flip the TOP toggle 'approve_timeline' to APPROVED once the timing is",
                 " right, to mark which run you settled on.",
