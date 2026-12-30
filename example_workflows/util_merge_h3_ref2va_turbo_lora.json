@@ -1,0 +1,164 @@
+{
+  "id": "44444444-4444-4444-8444-222222222222",
+  "revision": 0,
+  "last_node_id": 4,
+  "last_link_id": 2,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "MarkdownNote",
+      "pos": [
+        60,
+        40
+      ],
+      "size": [
+        860,
+        680
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "properties": {
+        "Node name for S&R": "MarkdownNote"
+      },
+      "widgets_values": [
+        "# MERGE THE ref2va TURBO LoRA - run once\n\nThis saves the MiniMax H3 **ref2va** model, which renders the singing and reference clips, with its own 8-step Turbo LoRA already inside it. The result is a new model file of about 40 GB, in the same 16-bit precision (bf16) as the original.\n\n**Why:** with `--highvram`, ComfyUI keeps an unmodified copy of the model on the GPU next to the version with the LoRA. That second copy is about 38 GB. The merged file needs no LoRA, so there is no second copy.\n\nFor the normal clips (fl2va model), use `util_merge_h3_turbo_lora.json`.\n\n### Merge\n1. Wait until no render is running, and close other programs that use a lot of memory. Saving needs about 40 GB of memory for a while, so Windows may use the page file.\n2. Check that both names below match your files. If you use a LoRA strength other than 1.0, set it here: it is fixed in the merged file. Then queue once.\n3. The file is saved as `output/diffusion_models/minimax_h3_ref2va_pruned_turbo8_bf16_00001_.safetensors`. ComfyUI also looks for models in that folder. You can move the file to your own models folder.\n\n### Use it\n1. Press **R** in ComfyUI to refresh the model lists.\n2. In the All-in-One workflow, pick the merged file in **ref2va transformer**.\n3. Bypass the **ref2va Turbo LoRA** node (select it, Ctrl+B). Otherwise the LoRA is applied twice.\n4. Keep `steps` at 8.\n\nTo go back, pick the original file and turn the LoRA node on again. The original files are not changed."
+      ],
+      "title": "READ ME",
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 2,
+      "type": "UNETLoader",
+      "pos": [
+        60,
+        780
+      ],
+      "size": [
+        420,
+        130
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "minimax_h3_ref2va_pruned_bf16.safetensors",
+        "default"
+      ],
+      "title": "ref2va transformer"
+    },
+    {
+      "id": 3,
+      "type": "LoraLoaderModelOnly",
+      "pos": [
+        540,
+        780
+      ],
+      "size": [
+        420,
+        130
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "LoraLoaderModelOnly"
+      },
+      "widgets_values": [
+        "minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        1.0
+      ],
+      "title": "ref2va Turbo LoRA (8 steps)"
+    },
+    {
+      "id": 4,
+      "type": "ModelSave",
+      "pos": [
+        1020,
+        780
+      ],
+      "size": [
+        460,
+        100
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 2
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.30.0",
+        "Node name for S&R": "ModelSave"
+      },
+      "widgets_values": [
+        "diffusion_models/minimax_h3_ref2va_pruned_turbo8_bf16"
+      ],
+      "title": "Save merged ref2va (about 40 GB)"
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      0,
+      3,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      3,
+      0,
+      4,
+      0,
+      "MODEL"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}
