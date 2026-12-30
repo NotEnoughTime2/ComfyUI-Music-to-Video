@@ -20,6 +20,7 @@ only it knows how long the clip really is once H3 has rounded the frame count.
 """
 
 import re
+import unicodedata
 
 DESCRIPTION, SOUNDSCAPE, MUSIC = (
     "integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:")
@@ -124,65 +125,120 @@ def finish(prompt, seconds):
             f"with the {float(seconds):.2f}-second mark of the target video.\n\n{prompt}")
 
 
-def build_reference(prompt, pictures, words="", action=""):
+# <d>[Language] words</d> is how both of MiniMax's guides write speech and song, and <d>
+# is a token of its own to H3. Whisper names the language with a code.
+_LANGUAGES = {
+    "ar": "Arabic", "cs": "Czech", "da": "Danish", "de": "German", "el": "Greek", "en": "English",
+    "es": "Spanish", "fi": "Finnish", "fr": "French", "he": "Hebrew", "hi": "Hindi",
+    "hu": "Hungarian", "id": "Indonesian", "it": "Italian", "ja": "Japanese", "ko": "Korean",
+    "nl": "Dutch", "no": "Norwegian", "pl": "Polish", "pt": "Portuguese", "ro": "Romanian",
+    "ru": "Russian", "sv": "Swedish", "th": "Thai", "tl": "Tagalog", "tr": "Turkish",
+    "uk": "Ukrainian", "vi": "Vietnamese", "yue": "Cantonese", "zh": "Chinese",
+}
+# For typed lyrics, which nobody detected a language for.
+_SCRIPTS = {"HIRAGANA": "ja", "KATAKANA": "ja", "HANGUL": "ko", "CJK": "zh", "CYRILLIC": "ru",
+            "ARABIC": "ar", "DEVANAGARI": "hi", "GREEK": "el", "HEBREW": "he", "THAI": "th"}
+
+
+def sung_words(words, language=""):
+    """'no way around it' -> '<d>[English] no way around it</d>'."""
+    words = _one_line(words)
+    own = re.match(r"\[(?!unclear\b)([A-Z][A-Za-z ]+)\]\s*", words)
+    if own:
+        words = words[own.end():]
+    # The words stay exactly as sung; only decoration goes, as the guide asks.
+    words = re.sub(r"</?d>|[\"\u201c\u201d~*_\u2022\u2669-\u266f]", " ", words)
+    words = re.sub(r"\.{2,}|\u2026", ".", words)
+    words = re.sub(r"([,.?!])\1+", r"\1", words)
+    words = re.sub(r"\s+([,.?!])", r"\1", _one_line(words))
+    name = own[1] if own else _LANGUAGES.get(str(language or "").lower())
+    if not name:
+        scripts = {unicodedata.name(c, "").split(" ")[0].split("-")[0] for c in words if c.isalpha()}
+        name = _LANGUAGES[next((code for key, code in _SCRIPTS.items() if key in scripts), "en")]
+    return f"<d>[{name}] {words}</d>"
+
+
+_PERSON_RE = re.compile(r"\b(?:the|a|an) (?:[a-z-]+ ){0,2}?(?:singer|vocalist|frontman|performer|musician|"
+                        r"man|woman|boy|girl|figure)\b(?!-)(['\u2019]s\b)?", re.I)
+
+
+def _split_style(text):
+    """("Live-action, cinematic", "a wide shot begins ...") - the style may be empty."""
+    match = re.match(r"([^<]{3,160}?)[,.]\s+(?=(?:an?|the)\s)", text, flags=re.I)
+    if not match or re.search(r"\b(?:shot|close-up|camera|Picture|begins)\b", match[1], re.I):
+        return "", text
+    return match[1], text[match.end():]
+
+
+def build_reference(prompt, pictures, words="", action="", language=""):
     """
-    A prompt for H3's ref2va model, from a stored first/last-frame prompt.
+    A prompt for H3's ref2va model, from a stored first/last-frame prompt, in the six
+    sections of MiniMax's guide for it (ref-en.txt, next to the guide named above).
 
     `pictures` names the reference pictures in order ("singer", "place"); the start
-    frame follows them. With `words` the clip is sung. The sections and their wording
-    are the ones that gave steady lip-sync in tests: a bare description leaves the
-    lips still. There is no end card here, so the text may not point at one.
+    frame follows them. With `words` the clip is sung. There is no end card here, so
+    the text may not point at one.
     """
     prompt = use_guide_terms(str(prompt or "").strip())
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
     text, _, rest = prompt[len(DESCRIPTION):].partition(SOUNDSCAPE)
     soundscape, _, music = rest.partition(MUSIC)
-    text = _one_line(action) or _one_line(text).replace(_LANDING, "")
-    text = re.sub(r"^\s*\[Shot 1\]\s*", "", text).strip()
+    text = re.sub(r"^\s*\[Shot 1\]\s*", "", _one_line(text).replace(_LANDING, "")).strip()
+    # This mode wants the style before [Shot 1].
+    style, text = _split_style(text)
+    text = _one_line(action) or text[:1].upper() + text[1:]
 
     tag = {kind: f"<Picture {n}>" for n, kind in enumerate([*pictures, "start"], 1)}
-    who = "<Subject 1>"
-    text = re.sub(r"<?\bPicture 1\b>?", tag["start"], text)
+    start, who, voice = tag["start"], "<Subject 1>", "<Subject 1> (S1)"
+    text = re.sub(r"<?\bPicture 1\b>?", start, text)
     text = re.sub(r"<?\bPicture 2\b>?", "the end of the shot", text)
     text = re.sub(r"\bthe subject\b", who, text, flags=re.I)
+    if who not in text:     # tie the person in the text to the one in the pictures
+        text = _PERSON_RE.sub(lambda m: who + m[1] if m[1] else f"{who}, {m[0].lower()},",
+                               text, count=1)
+        text = text.replace(",,", ",").replace(",.", ".")
     if words:
-        words = _one_line(words).replace('"', "'")
         # Lips that cannot be seen cannot follow the song; an own action decides for itself.
         sings = "sings" if _one_line(action) else "keeps the face in view and sings"
-        text += f' {who} {sings} <Audio 1> "{words}"'
+        text += f" {voice} {sings} <Audio 1>: {sung_words(words, language)}"
 
-    defs = [f"{who} is the person {'speaking' if words else 'shown'} in this scene."]
-    summary = [f"The target video is one continuous shot of {who}."]
-    keep = [f"{who} (appears in [Shot 1]): fully_preserved - {who} retains the same face, skin, "
-            "hair and clothes, and stays in the same place under the same lighting and colour "
-            "temperature."]
-    if "singer" in tag:
-        defs.append(f"{tag['singer']} is a reference photograph of {who}.")
-        summary.append(f"{tag['singer']} supplies the appearance of {who}.")
+    # A picture that only shows a person or a place is named inside that subject; only the
+    # start frame is a picture in its own right.
+    defs = [f"{who} is the {'singer' if words else 'person'} in {tag.get('singer', start)}, with the "
+            "same face, skin, hair and clothes."]
+    summary = [f"The target video is one continuous shot of {who}"
+               + (" in <Subject 2>" if "place" in tag else "")
+               + f" that begins on {start}."]
+    keep = [f"{who} (appears in [Shot 1]): fully_preserved - the face, skin, hair and clothes "
+            "stay the same."]
     if "place" in tag:
-        defs.append(f"{tag['place']} is a reference photograph of the place, with no people in it.")
-        summary.append(f"{tag['place']} supplies the place.")
-        keep.append(f"{tag['place']}: reference - the place keeps the layout, furnishings and "
-                    f"materials of {tag['place']}.")
-    defs.append(f"{tag['start']} is the first frame of [Shot 1], carried over from the previous "
-                "shot of this same continuous scene.")
-    summary.append(f"{tag['start']} is the frame this shot continues from.")
-    keep.append(f"{tag['start']} ([Shot 1] continuation anchor): fully_preserved - the shot "
-                f"continues from {tag['start']}, keeping its place, framing, colour temperature "
-                "and light.")
+        defs.append(f"<Subject 2> is the place in {tag['place']}, with its layout, furnishings "
+                    "and materials.")
+        keep.append("<Subject 2> (appears in [Shot 1]): fully_preserved - the layout, "
+                    "furnishings and materials stay the same.")
+    defs.append(f"{start} is the first frame of [Shot 1], carried over from the previous shot of "
+                "this same continuous scene.")
+    keep.append(f"{start} ([Shot 1] first frame): fully_preserved - the shot continues from "
+                f"{start}, keeping its place, framing, colour temperature and light.")
+    task = "keyframe completion + reference generation"
     if words:
-        defs.append(f"<Audio 1> is a recording of {who}'s speaking voice.")
-        summary.append(f"<Audio 1> supplies {who}'s voice timbre.")
-        keep.append(f"<Audio 1>: reference - the target audio references the voice timbre in "
-                    f"<Audio 1> so {who} speaks with the same voice.")
-    task = "[reference generation + audio reference]" if words else "[reference generation]"
-    ending = (f"{MUSIC} N/A" if words else
-              f"{SOUNDSCAPE} {_one_line(soundscape)}\n\n{MUSIC} {_one_line(music) or 'N/A'}")
+        # The song itself is locked into the clip, so it is reused, not imitated.
+        task += " + audio reuse"
+        defs.append(f"<Audio 1> is the song in this clip: the singing voice of {voice} and the "
+                    "instruments behind it.")
+        summary.append(f"{who} sings along with <Audio 1>, which is reused as the soundtrack.")
+        keep.append("<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
+                    "complete final audio track.")
+        soundscape = "No ambience or physical sounds are added to <Audio 1>."
+        music = "The instruments in <Audio 1> are directly reused as the audience-only score."
+    opening = f"The target video style is {style[0].lower() + style[1:]}.\n" if style else ""
     return ("subject_definitions:\n" + "\n".join(defs)
-            + f"\n\nsummary:\n{task} " + " ".join(summary)
+            + f"\n\nsummary:\n[{task}] " + " ".join(summary)
             + "\n\nretention_analysis:\n" + "\n".join(keep)
-            + f"\n\ndetailed_description:\n[Shot 1] {text}\n\n{ending}")
+            + f"\n\ndetailed_description:\n{opening}[Shot 1] {text}"
+            + f"\n\n{SOUNDSCAPE}\n{_one_line(soundscape) or 'Low ambient sound continues throughout.'}"
+            + f"\n\n{MUSIC}\n{_one_line(music) or 'N/A'}")
 
 
 # --------------------------------------------------------------------------

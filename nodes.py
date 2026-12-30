@@ -918,7 +918,7 @@ def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
             # make it drop low-confidence hallucinated stretches instead of
             # keeping them. The typed lyrics, when given, seed the vocabulary so
             # "rule" is not misheard as "roof".
-            seg_iter, _info = model.transcribe(
+            seg_iter, info = model.transcribe(
                 audio_path, word_timestamps=True, vad_filter=True,
                 condition_on_previous_text=False,
                 compression_ratio_threshold=2.0,
@@ -926,7 +926,8 @@ def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
                 no_speech_threshold=0.5,
                 initial_prompt=(lyrics_hint or None))
             entries = _drain_whisper_segments(seg_iter, label=f"({dev}, {compute_type})")
-            return entries, f"faster-whisper/{model_size} ({dev}, {compute_type})"
+            return (entries, f"faster-whisper/{model_size} ({dev}, {compute_type})",
+                    getattr(info, "language", "") or "")
         except Exception as exc:
             _safe_print(f"[AudioLyricsSegmenter] faster-whisper attempt ({dev}, {compute_type}) "
                         f"FAILED: {type(exc).__name__}: {exc}")
@@ -962,7 +963,7 @@ def _transcribe_openai_whisper(audio_path, model_size, device, lyrics_hint=""):
                 text = str(seg.get("text", "")).strip()
                 if text:
                     entries.append({"start": float(seg["start"]), "end": float(seg["end"]), "text": text})
-        return entries, f"openai-whisper/{model_size} ({device})"
+        return entries, f"openai-whisper/{model_size} ({device})", result.get("language") or ""
     finally:
         del model
         _free_vram()
@@ -1002,7 +1003,7 @@ def _transcribe_transformers(audio_path, model_size, device, lyrics_hint=""):
             start = float(stamp[0])
             end = float(stamp[1]) if stamp[1] is not None else start + 0.3
             entries.append({"start": start, "end": end, "text": text})
-        return entries, f"transformers/{repo} ({device})"
+        return entries, f"transformers/{repo} ({device})", ""
     finally:
         del asr
         _free_vram()
@@ -1082,7 +1083,8 @@ def _collapse_repetitions(entries, max_repeats=4, max_phrase_len=8):
 def _transcribe_song(audio_path, model_size, lyrics_hint=""):
     """
     Real lyric extraction with word-level timestamps.
-    Returns (entries, backend_label). On total failure returns ([], None) with a loud
+    Returns (entries, backend_label, language code). The code is empty when the backend
+    does not tell. On total failure returns ([], None, "") with a loud
     warning rather than raising - a missing optional backend must not kill the workflow.
     `lyrics_hint` (the typed custom_lyrics, when present) seeds the decoder
     vocabulary so unusual words are heard as written.
@@ -1104,10 +1106,10 @@ def _transcribe_song(audio_path, model_size, lyrics_hint=""):
     problems = []
     for name, fn in backends:
         try:
-            entries, label = fn(transcribe_path, model_size, device, lyrics_hint=hint)
+            entries, label, language = fn(transcribe_path, model_size, device, lyrics_hint=hint)
             if vocals_path:
                 label += " +demucs vocals"
-            return _collapse_repetitions(entries), label
+            return _collapse_repetitions(entries), label, language
         except ImportError:
             problems.append(f"{name}: not installed")
         except Exception as exc:
@@ -1122,7 +1124,7 @@ def _transcribe_song(audio_path, model_size, lyrics_hint=""):
           "[AudioLyricsSegmenter]   <ComfyUI's python.exe> -m pip install faster-whisper\n"
         + "[AudioLyricsSegmenter] " + "!" * 60
     )
-    return [], None
+    return [], None, ""
 
 
 def _assign_transcript_to_segments(entries, segments):
@@ -2402,10 +2404,10 @@ class AudioLyricsSegmenter(ForceRerunMixin):
             })
 
         # ---- lyrics: transcribe from the song, or fall back to the typed lyrics ----
-        transcript, backend = [], None
+        transcript, backend, language = [], None, ""
         if whisper_mode and not whisper_mode.strip().lower().startswith("none"):
-            transcript, backend = _transcribe_song(resolved_path, whisper_mode.strip(),
-                                                   lyrics_hint=custom_lyrics)
+            transcript, backend, language = _transcribe_song(
+                resolved_path, whisper_mode.strip(), lyrics_hint=custom_lyrics)
             if transcript:
                 _assign_transcript_to_segments(transcript, segments)
                 sung = sum(1 for s in segments if s["lyrics"] != INSTRUMENTAL)
@@ -2436,6 +2438,8 @@ class AudioLyricsSegmenter(ForceRerunMixin):
             "music": music,
             # Kept so retiming in SongTimelineReview can realign words to the new windows.
             "transcript": transcript,
+            # MiniMax H3's singing prompts name the language of the words.
+            **({"language": language} if transcript and language else {}),
             "segments": segments
         }
 
@@ -2850,7 +2854,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
 
             # Approving the timeline does not change it, so 'approved' stays out of
             # the key: the prompts read while paused are the ones that get rendered.
-            timeline = {k: v for k, v in data.items() if k not in ("audio_path", "approved")}
+            timeline = {k: v for k, v in data.items() if k not in ("audio_path", "approved", "language")}
 
             def prompts_key(**approval):
                 return resume_cache.make_key(
@@ -7019,7 +7023,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             pictures[i] = _reference_pictures(data, run_dir, i, singer_image, place_image)
             prompts[i] = h3_prompt.build_reference(
                 raw_prompts[i] if i < len(raw_prompts) else "Smooth cinematic motion",
-                [kind for kind, _image in pictures[i]], **special[i])
+                [kind for kind, _image in pictures[i]],
+                language=data.get("language", ""), **special[i])
         if by_reference:
             if ref_model is None:
                 raise ValueError("singing_clips and reference_clips need the MiniMax H3 ref2va "
