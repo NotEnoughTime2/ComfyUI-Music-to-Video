@@ -469,14 +469,14 @@ on the real last frame of the previous clip**, while its card stays the target t
 moves toward:
 
 ```
-clip1: card0 ──────────► card1        clip2 starts on clip1's ACTUAL last frame ──► card2
+clip1: card1 ──────────► card2        clip2 starts on clip1's ACTUAL last frame ──► card3
                     └── handoff ─────┘                                 └── handoff ──► ...
 ```
 
 The handoff frame is saved as `handoff_NNN.png` beside each clip, so chaining survives
 the batching &mdash; clip 9 rendered in a later queue still begins on clip 8's real
 final frame. It is also the last frame that *survives the stitcher's trim*, so continuity
-holds in the final cut, not just in the raw clips. Clip 1 starts on card 0; turn the
+holds in the final cut, not just in the raw clips. Clip 1 starts on card 1; turn the
 switch off to go back to card-to-card starts.
 
 > Clips rendered before this feature have no handoff frames, so a part-rendered song keeps
@@ -559,12 +559,17 @@ output/storyboard_projects/<project>__<date-time>__<id>/
 ├── project.json            timeline, lyrics, style, prompts, reference plan
 ├── song.wav                a copy of your song, so the final mux always finds it
 ├── references/             every reference angle + references.txt
-├── cards/                  card_0000.png ...
-├── clips/                  clip_000.mp4 ... straight from the video model
-├── clips_untrimmed/        clip_000_full.mp4 ... H3 clips before trimming
-├── segments/               segment_000.mp4 ... each with its own slice of the song
+├── cards/                  card_0001.png ...
+├── clips/                  clip_001.mp4 ... straight from the video model
+├── clips_untrimmed/        clip_001_full.mp4 ... H3 clips before trimming
+├── segments/               segment_001.mp4 ... each with its own slice of the song
 └── final_music_video.mp4   the whole video with the full original soundtrack
 ```
+
+Cards and clips count from 1 everywhere: on screen, in the boxes you type in, and in the
+file names. Clip 4 starts on card 4 and ends on card 5, and there is always one more card
+than there are clips. A run started before file names counted from 1 keeps its old names
+(`card_0000.png`, `clip_000.mp4`), so its finished clips are still found; its reports say so.
 
 The short `id` is what makes a run an identity: a timestamp alone is not enough, since two
 queues in the same second or two projects sharing a name would collide. **Nothing is ever

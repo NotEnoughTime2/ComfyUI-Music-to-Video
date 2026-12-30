@@ -1353,12 +1353,13 @@ class DynamicCardBatchPrompter:
             "required": {
                 "force_rerun": FORCE_RERUN_INPUT,
                 "prompt_list": ("STRING", {"forceInput": True}),
-                "batch_index": ("INT", {"default": 0, "min": 0, "max": 999, "step": 1,
-                                        "control_after_generate": True}),
+                "batch_index": ("INT", {"default": 1, "min": 1, "max": 999, "step": 1,
+                                        "control_after_generate": True,
+                                        "tooltip": "The card to render. 1 is the first."}),
             },
             "optional": {
                 "rerender_card": ("INT", {"default": -1, "min": -1, "max": 999, "step": 1,
-                                          "tooltip": "-1 = render the sequence. Set a card number to redo just that one."}),
+                                          "tooltip": "-1 = render the sequence. Set a card number (1 is the first) to redo just that one."}),
                 "override_prompt": ("STRING", {"multiline": True, "default": "",
                                                "placeholder": "Optional: replace the prompt for the card being rendered."}),
             }
@@ -1369,7 +1370,7 @@ class DynamicCardBatchPrompter:
     FUNCTION = "get_prompt"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
-    def get_prompt(self, prompt_list, batch_index=0, rerender_card=-1, override_prompt="",
+    def get_prompt(self, prompt_list, batch_index=1, rerender_card=-1, override_prompt="",
                    force_rerun=False):
         prompts = json.loads(prompt_list)
         total = len(prompts)
@@ -1377,16 +1378,16 @@ class DynamicCardBatchPrompter:
             return ("", 0, 0, False)
 
         # A card number pins the render to that one card; -1 walks the sequence.
-        wanted = rerender_card if rerender_card is not None and rerender_card >= 0 else batch_index
-        idx = max(0, min(int(wanted), total - 1))
+        redo = rerender_card is not None and rerender_card >= 1
+        idx = max(1, min(int(rerender_card if redo else batch_index), total)) - 1
 
         current_prompt = override_prompt.strip() if override_prompt.strip() else prompts[idx]
         has_next = (idx < total - 1)
 
-        mode = "rerender" if rerender_card is not None and rerender_card >= 0 else "sequence"
+        mode = "rerender" if redo else "sequence"
         note = " (prompt overridden)" if override_prompt.strip() else ""
         _safe_print(f"[DynamicCardBatchPrompter] Card {idx + 1}/{total} [{mode}]{note}")
-        return (current_prompt, idx, total, has_next)
+        return (current_prompt, idx + 1, total, has_next)
 
 
 # --------------------------------------------------------------------------
@@ -1492,6 +1493,43 @@ def _stable_run_dir(project_name, run_id):
     path = os.path.join(root, f"{safe}__{stamp}{suffix}")
     os.makedirs(os.path.join(path, "cards"), exist_ok=True)
     return path, run_id
+
+
+def _first_number(run_dir):
+    """The number in the names of a run's first card and first clip.
+
+    Files count from 1, like everything on screen. Runs begun before that hold a
+    card_0000.png or clip_000.mp4 and stay as they are: finished clips are found by
+    name, so renumbering such a run halfway would render or join the wrong ones.
+    """
+    first = (("cards", "card_0000.png"), ("clips", "clip_000.mp4"), ("clips", "handoff_000.png"))
+    old = bool(run_dir) and any(os.path.isfile(os.path.join(run_dir, *f)) for f in first)
+    return 0 if old else 1
+
+
+def _old_numbers_note(run_dir):
+    """A line for the reports of a run whose file names still count from 0."""
+    if _first_number(run_dir):
+        return []
+    return [" Files    : this run was started when file names counted from 0,",
+            "            so card 1 is card_0000.png and clip 1 is clip_000.mp4"]
+
+
+def _card_path(run_dir, index):
+    """The picture of the card at this position in the deck (0 is the first)."""
+    return os.path.join(run_dir, "cards", f"card_{index + _first_number(run_dir):04d}.png")
+
+
+def _clip_path(run_dir, index):
+    """The video of the clip at this position in the song (0 is the first)."""
+    return os.path.join(run_dir, "clips", f"clip_{index + _first_number(run_dir):03d}.mp4")
+
+
+def _count_from_one(sheet):
+    """Renumber a saved card sheet that was written when cards counted from 0."""
+    if "[CARD 000]" not in sheet:
+        return sheet
+    return re.sub(r"\[CARD (\d+)\]", lambda m: f"[CARD {int(m[1]) + 1:03d}]", sheet)
 
 
 def _run_cards_dir(run_dir):
@@ -1957,12 +1995,12 @@ def _cards_dir(project_name):
 
 
 def _card_files(folder):
-    """Return [(index, path)] for card_XXXX.png files, sorted by index."""
-    found = []
+    """Return [(position in the deck, path)] for card_XXXX.png files, in order."""
+    found, first = [], _first_number(os.path.dirname(folder))
     for name in os.listdir(folder):
         match = re.match(r"^card_(\d+)\.png$", name, re.IGNORECASE)
-        if match:
-            found.append((int(match.group(1)), os.path.join(folder, name)))
+        if match and int(match.group(1)) >= first:
+            found.append((int(match.group(1)) - first, os.path.join(folder, name)))
     return sorted(found)
 
 
@@ -1976,8 +2014,10 @@ class StoryboardCardSaver:
         return {
             "required": {
                 "images": ("IMAGE", ),
-                "card_index": ("INT", {"default": 0, "min": 0, "max": 9999,
-                                       "tooltip": "Index of the first image in this batch. 0 when saving a whole deck."}),
+                "card_index": ("INT", {"default": 1, "min": 0, "max": 9999,
+                                       "tooltip": "Card number of the first image in this batch. "
+                                                  "1 when saving a whole deck (0, from older "
+                                                  "workflows, means the same)."}),
                 "storyboard_data": ("STRING", {"forceInput": True}),
                 "run_dir": ("STRING", {"forceInput": True}),
                 "filename": ("STRING", {
@@ -1993,7 +2033,7 @@ class StoryboardCardSaver:
     FUNCTION = "save_card"
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
-    DESCRIPTION = "Saves the rendered keyframe card for this index into the project card folder."
+    DESCRIPTION = "Saves the rendered keyframe card for this number into the project card folder."
 
     def save_card(self, images, card_index, storyboard_data, run_dir, filename=""):
         from PIL import Image
@@ -2014,16 +2054,17 @@ class StoryboardCardSaver:
 
         written = []
         for offset in range(images.shape[0]):
-            index = int(card_index) + offset
+            index = max(1, int(card_index)) - 1 + offset
             array = images[offset].detach().cpu().numpy()
             array = np.clip(array * 255.0, 0, 255).astype(np.uint8)
-            path = os.path.join(folder, f"card_{index:04d}.png")
+            path = _card_path(run_dir, index)
             Image.fromarray(array).save(path, compress_level=4)
-            written.append(index)
+            written.append(index + 1)
 
         have = len(_card_files(folder))
         report = (f"Saved card(s) {written} -> {folder}\n"
                   f"Deck progress: {have}/{required} cards rendered.")
+        report += "".join("\n" + row.strip() for row in _old_numbers_note(run_dir))
         if have < required:
             report += f"\nStill missing {required - have}. Queue again (card_index auto-increments)."
         else:
@@ -2079,7 +2120,7 @@ class StoryboardCardLoader:
         entries = _card_files(folder)
 
         usable = [(i, p) for i, p in entries if i < required]
-        stale = [i for i, _ in entries if i >= required]
+        stale = [i + 1 for i, _ in entries if i >= required]
 
         lines = ["=" * 78,
                  " STORYBOARD DECK",
@@ -2087,12 +2128,13 @@ class StoryboardCardLoader:
                  f" Folder   : {folder}",
                  f" Rendered : {len(usable)}/{required} cards",
                  f" Clips    : {len(segments)} video clips (card i -> card i+1)"]
+        lines += _old_numbers_note(run_dir)
         if stale:
             lines.append(f" NOTE     : ignoring {len(stale)} leftover card(s) {stale[:6]} from a longer run."
                          " Change 'project_name' for a fresh deck.")
 
         have_indices = {idx for idx, _ in usable}
-        missing = [i for i in range(required) if i not in have_indices]
+        missing = [i + 1 for i in range(required) if i not in have_indices]
         if missing:
             lines.append(f" MISSING  : {missing[:12]}{' ...' if len(missing) > 12 else ''}")
 
@@ -2683,7 +2725,7 @@ def _framing_mode(value):
 
 class StoryboardPromptGenerator(ForceRerunMixin):
     """
-    Generates prompts for all N+1 keyframe images (Cards 0..N) and dynamic motion prompts for video generation.
+    Generates prompts for all N+1 keyframe images (cards 1 to N+1) and dynamic motion prompts for video generation.
     Driven by music analysis (tempo, energy, percussive beat, dynamics) and subject mode.
     """
     @classmethod
@@ -2904,6 +2946,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
                             "timeline - using the saved result. Turn on 'RERUN this step' or "
                             "change llm_seed for a new reading.")
+                kept = [*kept[:3], _count_from_one(kept[3]), *kept[4:]]
                 return {"ui": {"text": (kept[3],)}, "result": for_video_model(kept)}
 
         segments = data.get("segments", [])
@@ -3644,7 +3687,7 @@ def _story_sheet(story, segments):
     rows = ["=" * 78, " STORY - one reading of the song (change llm_seed for another telling)",
             "=" * 78, f" {_wrap(story['logline'], 74, 1)}", "-" * 78]
     for i, (seg, b) in enumerate(zip(segments, story["beats"])):
-        rows.append(f" [{i:03d}] {b['stage']:<10} @ {b['location_name']:<22} "
+        rows.append(f" [{i + 1:03d}] {b['stage']:<10} @ {b['location_name']:<22} "
                     f"{_wrap(b['action'], 70, 8)}")
     rows.append("=" * 78)
     return "\n".join(rows)
@@ -4566,7 +4609,7 @@ def _card_sheet(segments, card_count, prompts, notes):
         when = (f"{_fmt_time(seg['end_time'])} (final frame)" if finale
                 else f"{_fmt_time(seg['start_time'])} - {_fmt_time(seg['end_time'])}")
         sec_str = f"   [{seg.get('section_label', '').upper()}]" if seg.get("section_label") else ""
-        rows.append(f"[CARD {i:03d}]  {when}{sec_str}")
+        rows.append(f"[CARD {i + 1:03d}]  {when}{sec_str}")
         lyric = seg.get("lyrics", "")
         if lyric == INSTRUMENTAL:
             rows.append("  LYRIC : (instrumental)")
@@ -5281,7 +5324,7 @@ class StoryboardReferencesRender:
         for row in layout:
             ref_rows.append(
                 "-" * 78 + "\n"
-                f" IMAGE {row['index']:03d}   [{row['ref_id']}] {row['kind']} - {row['name']}\n"
+                f" IMAGE {row['index'] + 1:03d}   [{row['ref_id']}] {row['kind']} - {row['name']}\n"
                 f"   view      : {row['view']}"
                 + ("   <- PRIMARY, this is the one the cards build on" if row["is_primary"] else "")
                 + f"\n   seed      : {row['seed']}\n"
@@ -5579,7 +5622,7 @@ class StoryboardCardsRender:
                 rid, slot = self._reference_slot(i, ref_order, assignment, reference_images)
                 ref = ref_by_id.get(rid) or {}
                 ref_label = (f"[{rid}] {ref.get('kind', '?')} - {ref.get('name', rid)} "
-                             f"(reference image #{slot})")
+                             f"(reference image #{slot + 1})")
                 card_denoise = denoise
 
             key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
@@ -5626,7 +5669,7 @@ class StoryboardCardsRender:
                     if seg and not is_finale else "final frame")
             card_rows.append(
                 "-" * 78 + "\n"
-                f" CARD {i:03d}   {when}   [{seg.get('section_label', '-') if seg else '-'}]\n"
+                f" CARD {i + 1:03d}   {when}   [{seg.get('section_label', '-') if seg else '-'}]\n"
                 f"   seed      : {seed + i}    denoise {card_denoise:.2f}\n"
                 f"   reference : {ref_label}\n"
                 f"   lyric     : {_wrap(str(seg.get('lyrics', '-')) if seg else '-', 62, 15)}\n"
@@ -5684,7 +5727,8 @@ class StoryboardCardSelector:
             "required": {
                 "storyboard_data": ("STRING", {"forceInput": True}),
                 "prompt_list": ("STRING", {"forceInput": True}),
-                "card_index": ("INT", {"default": 0, "min": 0, "max": 999, "step": 1}),
+                "card_index": ("INT", {"default": 1, "min": 1, "max": 999, "step": 1,
+                                       "tooltip": "The card to show. 1 is the first."}),
             },
             "optional": {
                 "override_prompt": ("STRING", {"multiline": True, "default": ""}),
@@ -5700,18 +5744,18 @@ class StoryboardCardSelector:
         data = json.loads(storyboard_data)
         prompts = json.loads(prompt_list)
 
-        idx = min(card_index, len(prompts) - 1)
+        idx = max(1, min(int(card_index), len(prompts))) - 1
         selected_prompt = override_prompt.strip() if override_prompt.strip() else prompts[idx]
 
         segments = data.get("segments", [])
         if idx < len(segments):
             lyrics = segments[idx]["lyrics"]
-            info = f"Card {idx} (Start of clip {idx + 1} at {segments[idx]['start_time']}s)"
+            info = f"Card {idx + 1} (Start of clip {idx + 1} at {segments[idx]['start_time']}s)"
         else:
             lyrics = segments[-1]["lyrics"] if segments else ""
-            info = f"Card {idx} (Final End Frame at {data.get('total_duration', 0)}s)"
+            info = f"Card {idx + 1} (Final End Frame at {data.get('total_duration', 0)}s)"
 
-        return (idx, selected_prompt, lyrics, info)
+        return (idx + 1, selected_prompt, lyrics, info)
 
 
 class KeyframePairBatcher(ForceRerunMixin):
@@ -5727,8 +5771,9 @@ class KeyframePairBatcher(ForceRerunMixin):
                 "images": ("IMAGE", ),
                 "animation_prompts": ("STRING", {"forceInput": True}),
                 "storyboard_data": ("STRING", {"forceInput": True}),
-                "segment_index": ("INT", {"default": 0, "min": 0, "max": 999, "step": 1,
-                                          "control_after_generate": True}),
+                "segment_index": ("INT", {"default": 1, "min": 1, "max": 999, "step": 1,
+                                          "control_after_generate": True,
+                                          "tooltip": "The clip to render. 1 is the first."}),
             }
         }
 
@@ -5753,7 +5798,7 @@ class KeyframePairBatcher(ForceRerunMixin):
         segments = data.get("segments", [])
 
         batch_size = images.shape[0]
-        idx = min(segment_index, len(segments) - 1)
+        idx = max(1, min(int(segment_index), len(segments))) - 1
 
         start_img_idx = min(idx, batch_size - 1)
         end_img_idx = min(idx + 1, batch_size - 1)
@@ -5779,7 +5824,7 @@ class KeyframePairBatcher(ForceRerunMixin):
             bar,
             f" Timecode  : {_fmt_time(seg.get('start_time', 0))} -> {_fmt_time(seg.get('end_time', 0))}",
             f" Length    : {duration:.2f}s  ->  LTX duration {duration_int}s",
-            f" Frames    : card {start_img_idx}  ->  card {end_img_idx}   "
+            f" Frames    : card {start_img_idx + 1}  ->  card {end_img_idx + 1}   "
             f"(deck has {batch_size} cards)",
             f" Lyric     : {_wrap(seg.get('lyrics', '-'), 62, 13)}",
             "-" * 78,
@@ -5788,12 +5833,12 @@ class KeyframePairBatcher(ForceRerunMixin):
         for line in _wrap(motion_prompt, 74, 0).split("\n"):
             rows.append("   " + line)
         rows.append("-" * 78)
-        if segment_index != idx:
+        if segment_index != idx + 1:
             # Clamped. Queueing again now just re-renders the last segment on top
             # of itself, which reads exactly like "it stopped after one segment".
             rows.append(f" *** clip_index is {segment_index}, but this project only has "
                         f"{total} clip(s). ***")
-            rows.append(f" Re-rendering clip {idx + 1} again. Set clip_index back to 0 "
+            rows.append(f" Re-rendering clip {idx + 1} again. Set clip_index back to 1 "
                         f"and use a Queue")
             rows.append(f" batch count of {total} to render the song once, start to finish.")
         elif is_last:
@@ -5810,7 +5855,7 @@ class KeyframePairBatcher(ForceRerunMixin):
 
         return {"ui": {"text": (info,)},
                 "result": (start_image, end_image, motion_prompt, duration, duration_int,
-                           is_last, info, idx)}
+                           is_last, info, idx + 1)}
 
 
 class GAPLastFrame:
@@ -5967,8 +6012,6 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
     the render node while it works and by the table node on its own - the table
     then shows real progress without having to render anything.
     """
-    cards_dir = os.path.join(run_dir, "cards") if run_dir else ""
-    clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
     cards = int(deck) if deck else (len(segments) + 1)
     queued = set(queued)
     rows = []
@@ -5977,7 +6020,7 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
         a = min(i, cards - 1)
         b = min(i + 1, cards - 1)
         duration = float(seg.get("duration", MIN_SEGMENT_SEC))
-        clip_path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4") if clips_dir else ""
+        clip_path = _clip_path(run_dir, idx) if run_dir else ""
         clip_done = bool(clip_path) and os.path.isfile(clip_path)
         # The URL is only for playback; DONE is decided by the file itself, so a
         # run outside ComfyUI's output folder still reports progress correctly.
@@ -5998,8 +6041,8 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
                        else max(9, int(round(duration * fps / 8.0)) * 8 + 1)),
             "cardA": a,
             "cardB": b,
-            "first": _view_ref(os.path.join(cards_dir, f"card_{a:04d}.png")) if cards_dir else None,
-            "last": _view_ref(os.path.join(cards_dir, f"card_{b:04d}.png")) if cards_dir else None,
+            "first": _view_ref(_card_path(run_dir, a)) if run_dir else None,
+            "last": _view_ref(_card_path(run_dir, b)) if run_dir else None,
             "clip": clip,
             "prompt": text or "",
             "lyric": str(seg.get("lyrics", "")),
@@ -6009,7 +6052,10 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
 
 
 def _handoff_path(run_dir, idx):
-    return os.path.join(run_dir, "clips", f"handoff_{int(idx):03d}.png") if run_dir else ""
+    """The saved last frame of the clip at this position in the song (0 is the first)."""
+    if not run_dir:
+        return ""
+    return os.path.join(run_dir, "clips", f"handoff_{int(idx) + _first_number(run_dir):03d}.png")
 
 
 def _load_handoff(run_dir, prev_idx):
@@ -6094,10 +6140,11 @@ class SegmentTable(ForceRerunMixin):
         lines = [bar, " CLIP TABLE", bar,
                  f" Run      : {os.path.basename(run_dir or '(none)')}",
                  f" Clips    : {len(rows)}   cards {deck}   rendered {rendered}/{len(rows)}",
+                 *_old_numbers_note(run_dir),
                  bar,
-                 " SEG   TIME                  CARDS      CLIP"]
+                 " CLIP  TIME                  CARDS      VIDEO"]
         for r in rows:
-            lines.append(f" {r['i'] + 1:>3}   {r['time']:<20}  {r['cardA']:>3}->{r['cardB']:<3}  "
+            lines.append(f" {r['i'] + 1:>3}   {r['time']:<20}  {r['cardA'] + 1:>3}->{r['cardB'] + 1:<3}  "
                          f"{'RENDERED' if r['status'] == 'done' else 'not rendered'}")
         missing = [r["i"] + 1 for r in rows if r["status"] != "done"]
         if missing:
@@ -6260,7 +6307,7 @@ class LTXSegmentsRender(ForceRerunMixin):
         pending, already = [], []
         for i, seg in enumerate(wanted):
             idx = int(seg.get("segment_index", i))
-            clip_path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4") if clips_dir else ""
+            clip_path = _clip_path(run_dir, idx) if run_dir else ""
             if resume and clip_path and os.path.isfile(clip_path):
                 already.append(i)
             else:
@@ -6287,6 +6334,7 @@ class LTXSegmentsRender(ForceRerunMixin):
                 f" ALL {len(wanted)} CLIPS ARE ALREADY RENDERED",
                 "=" * 78,
                 f" Clips : {clips_dir or '(no run_dir)'}",
+                *_old_numbers_note(run_dir),
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
                 " to redo all of them, switch 'resume' to 're-render every clip'.",
@@ -6336,19 +6384,19 @@ class LTXSegmentsRender(ForceRerunMixin):
             # handoff PNG across queues - and the card stays the target the
             # clip moves toward: 1-2, 2-3, 3-4 flow as one take.
             start_src = images[a:a + 1]
-            start_desc = f"card {a}" + (f" (shared with clip {i})" if i > 0 else "")
+            start_desc = f"card {a + 1}" + (f" (shared with clip {i})" if i > 0 else "")
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
                     start_desc = (f"clip {i}'s actual final frame "
-                                  f"(seamless chain, card {a} as reference)")
+                                  f"(seamless chain, card {a + 1} as reference)")
                 else:
                     prev_seg_idx = int(wanted[i - 1].get("segment_index", i - 1))
                     loaded = _load_handoff(run_dir, prev_seg_idx)
                     if loaded is not None:
                         start_src = loaded
                         start_desc = (f"clip {i}'s final frame from disk "
-                                      f"(seamless chain, card {a} as reference)")
+                                      f"(seamless chain, card {a + 1} as reference)")
 
             # The banner heads the segment's image path AND is chained behind the
             # previous segment's saver, so it fires exactly when this segment
@@ -6360,7 +6408,7 @@ class LTXSegmentsRender(ForceRerunMixin):
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames)\n"
                 f" First    : {start_desc}\n"
-                f" Last     : card {b}   seed {seed + i}\n"
+                f" Last     : card {b + 1}   seed {seed + i}\n"
                 f" Lyric    : {_wrap(str(seg.get('lyrics', '-')), 50, 12)}\n"
                 + "-" * 62 + "\n"
                 " MOTION PROMPT sent to LTX 2.5:\n"
@@ -6449,7 +6497,7 @@ class LTXSegmentsRender(ForceRerunMixin):
             # Chaining each saver behind the previous one renders the song in
             # order, and makes SEGMENTS_DONE depend on every clip.
             saver_kwargs = dict(force_rerun=False, video=video.out(0), run_dir=run_dir,
-                                segment_index=seg.get("segment_index", i),
+                                segment_index=int(seg.get("segment_index", i)) + 1,
                                 storyboard_data=storyboard_data,
                                 per_queue=max(1, int(segments_per_queue)) if resume else 0,
                                 last_frame=handoff.out(0))
@@ -6458,9 +6506,9 @@ class LTXSegmentsRender(ForceRerunMixin):
             chain = graph.node("SegmentVideoSaver", id=f"save{i}", **saver_kwargs)
 
             plan_rows.append(
-                f" seg {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
+                f" clip {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames  "
-                f"cards {a}->{b}  seed {seed + i}\n"
+                f"cards {a + 1}->{b + 1}  seed {seed + i}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
         # ------------------------------------------------------------------
@@ -6542,6 +6590,7 @@ class LTXSegmentsRender(ForceRerunMixin):
             + [f" Deck: {deck} cards   Canvas: {width}x{height}@{fps}fps   "
                f"end guide {end_guide_strength:.2f}",
                f" Clips -> {os.path.join(run_dir, 'clips')}",
+               *_old_numbers_note(run_dir),
                bar,
                f" RENDERING {len(batch)} CLIP(S) IN THIS QUEUE"
                f"   (song has {len(wanted)}; {len(already)} already on disk, "
@@ -6911,11 +6960,10 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     @staticmethod
     def _split_segments(wanted, run_dir, resume):
         """Segments still to render as (index, segment), and the indexes already on disk."""
-        clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
         pending, already = [], []
         for i, seg in enumerate(wanted):
             idx = int(seg.get("segment_index", i))
-            clip_path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4") if clips_dir else ""
+            clip_path = _clip_path(run_dir, idx) if run_dir else ""
             if resume and clip_path and os.path.isfile(clip_path):
                 already.append(i)
             else:
@@ -7039,6 +7087,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 f" ALL {len(wanted)} CLIPS ARE ALREADY RENDERED",
                 "=" * 78,
                 f" Clips : {clips_dir or '(no run_dir)'}",
+                *_old_numbers_note(run_dir),
                 " Nothing to render - the stitcher can build the final cut.",
                 " To redo some, delete those clip_NNN.mp4 files and queue again;",
                 " to redo all of them, switch 'resume' to 're-render every clip'.",
@@ -7081,14 +7130,14 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # output within this queue, handoff PNG across queues); its card
             # stays the last-frame target the clip moves toward.
             start_src = images[a:a + 1]
-            start_desc = f"card {a}" + (f" (shared with clip {i})" if i > 0 else "")
+            start_desc = f"card {a + 1}" + (f" (shared with clip {i})" if i > 0 else "")
             repeated = 0      # 1 when this clip opens on a frame already shown
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
                     repeated = 1
                     start_desc = (f"clip {i}'s actual final frame "
-                                  f"(seamless chain, card {a} as reference)")
+                                  f"(seamless chain, card {a + 1} as reference)")
                 else:
                     prev_seg_idx = int(wanted[i - 1].get("segment_index", i - 1))
                     loaded = _load_handoff(run_dir, prev_seg_idx)
@@ -7096,13 +7145,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         start_src = loaded
                         repeated = 1
                         start_desc = (f"clip {i}'s final frame from disk "
-                                      f"(seamless chain, card {a} as reference)")
+                                      f"(seamless chain, card {a + 1} as reference)")
 
             # Exactly the frames this segment owns in the song reach the clip.
             song_first, owned = _segment_frames(seg, fps)
             keep = min(owned, frames - repeated)
             end_src = images[b:b + 1]
-            end_desc = f"card {b}"
+            end_desc = f"card {b + 1}"
             if by_reference:
                 end_src = pictures[i][0][1] if pictures[i] else start_src
                 end_desc = ("free, guided by " + (" and ".join(k for k, _p in pictures[i])
@@ -7198,7 +7247,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             prev_handoff, prev_i = handoff, i
 
             saver_kwargs = dict(force_rerun=False, video=video.out(0), run_dir=run_dir,
-                                segment_index=seg.get("segment_index", i),
+                                segment_index=int(seg.get("segment_index", i)) + 1,
                                 storyboard_data=storyboard_data,
                                 # 0 when this queue renders everything that is left.
                                 # Mixed songs have no fixed number either: see the plan.
@@ -7214,10 +7263,10 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             chain = graph.node("SegmentVideoSaver", id=f"save{i}", **saver_kwargs)
 
             plan_rows.append(
-                f" seg {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
+                f" clip {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames, {keep} kept  "
                 + (f"{'singing' if singing else 'reference'} clip  " if by_reference
-                   else f"cards {a}->{b}  ") + f"seed {seed + i}\n"
+                   else f"cards {a + 1}->{b + 1}  ") + f"seed {seed + i}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
         bar = "=" * 78
@@ -7227,6 +7276,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             + [f" Deck: {deck} cards   Canvas: {width}x{height}@{fps}fps   "
                f"{steps} steps, {used_sampler}/{scheduler}",
                f" Clips -> {os.path.join(run_dir, 'clips')}",
+               *_old_numbers_note(run_dir),
                bar,
                f" RENDERING {len(batch)} CLIP(S) IN THIS QUEUE"
                f"   (song has {len(wanted)}; {len(already)} already on disk, "
@@ -7294,7 +7344,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
 class SegmentVideoSaver(ForceRerunMixin):
     """
     Writes the clip LTX 2.5 just rendered into this run's folder, named after the
-    segment it belongs to: <run>/clips/clip_000.mp4.
+    clip it is: <run>/clips/clip_001.mp4 is the first.
 
     ComfyUI's SaveVideo writes auto-numbered files into one shared output folder,
     so a finished clip carries no record of which segment - or which project - it
@@ -7310,7 +7360,7 @@ class SegmentVideoSaver(ForceRerunMixin):
                 "force_rerun": FORCE_RERUN_INPUT,
                 "video": ("VIDEO", ),
                 "run_dir": ("STRING", {"forceInput": True}),
-                "segment_index": ("INT", {"forceInput": True}),
+                "segment_index": ("INT", {"forceInput": True, "tooltip": "Clip number. 1 is the first."}),
             },
             "optional": {
                 "storyboard_data": ("STRING", {"forceInput": True}),
@@ -7353,15 +7403,26 @@ class SegmentVideoSaver(ForceRerunMixin):
         clips_dir = os.path.join(target_dir, "clips")
         os.makedirs(clips_dir, exist_ok=True)
 
-        idx = int(segment_index)
-        path = os.path.join(clips_dir, f"clip_{idx:03d}.mp4")
+        total = 0
+        if storyboard_data:
+            try:
+                total = len(json.loads(storyboard_data).get("segments", []))
+            except Exception:
+                total = 0
+
+        # The names are settled before anything is written: replacing the first clip
+        # of an older run must not change how that run counts.
+        idx = max(1, int(segment_index)) - 1
+        path = _clip_path(target_dir, idx)
+        handoff_path = _handoff_path(target_dir, idx)
+        names = [os.path.basename(_clip_path(target_dir, i)) for i in range(total)]
         if os.path.isfile(path):
             os.remove(path)          # re-render replaces this segment in place
 
         try:
             self._write_mp4(video, path)
         except Exception as exc:
-            report = f"Could not write clip {idx}: {exc}"
+            report = f"Could not write clip {idx + 1}: {exc}"
             _safe_print(f"[SegmentVideoSaver] {report}")
             return {"ui": {"text": (report,)}, "result": ("", video, report)}
 
@@ -7377,8 +7438,7 @@ class SegmentVideoSaver(ForceRerunMixin):
             try:
                 from PIL import Image
                 arr = (last_frame[0].detach().cpu().numpy() * 255.0)
-                Image.fromarray(arr.clip(0, 255).astype("uint8")).save(
-                    os.path.join(clips_dir, f"handoff_{idx:03d}.png"))
+                Image.fromarray(arr.clip(0, 255).astype("uint8")).save(handoff_path)
             except Exception as exc:
                 _safe_print(f"[SegmentVideoSaver] Could not save the handoff frame "
                             f"for clip {idx + 1}: {exc}")
@@ -7387,7 +7447,8 @@ class SegmentVideoSaver(ForceRerunMixin):
         untrimmed_row = None
         if untrimmed is not None:
             spare_dir = os.path.join(target_dir, "clips_untrimmed")
-            spare_path = os.path.join(spare_dir, f"clip_{idx:03d}_full.mp4")
+            spare_path = os.path.join(
+                spare_dir, os.path.basename(path).replace(".mp4", "_full.mp4"))
             try:
                 os.makedirs(spare_dir, exist_ok=True)
                 if os.path.isfile(spare_path):
@@ -7396,13 +7457,6 @@ class SegmentVideoSaver(ForceRerunMixin):
                 untrimmed_row = f" Full   : {spare_path}"
             except Exception as exc:
                 untrimmed_row = f" Full   : could not be saved ({exc})"
-
-        total = 0
-        if storyboard_data:
-            try:
-                total = len(json.loads(storyboard_data).get("segments", []))
-            except Exception:
-                total = 0
 
         have = sorted(f for f in os.listdir(clips_dir)
                       if f.startswith("clip_") and f.endswith(".mp4"))
@@ -7413,8 +7467,7 @@ class SegmentVideoSaver(ForceRerunMixin):
         if untrimmed_row:
             rows.append(untrimmed_row)
         if total:
-            missing = [i for i in range(total)
-                       if f"clip_{i:03d}.mp4" not in have]
+            missing = [i for i, name in enumerate(names) if name not in have]
             if missing:
                 shown = ", ".join(str(m + 1) for m in missing[:12])
                 if len(missing) > 12:
@@ -7535,12 +7588,13 @@ class VideoSegmentStitcher(ForceRerunMixin):
         # listing a shared output folder - silently mixes in clips from other
         # projects and from earlier attempts, and then reports a complete movie.
         clips_dir = os.path.join(target_dir, "clips")
+        first_number = _first_number(target_dir)
         indexed = {}
         if os.path.isdir(clips_dir):
             for name in os.listdir(clips_dir):
                 match = re.fullmatch(r"clip_(\d+)\.(?:mp4|mkv|webm)", name, re.IGNORECASE)
-                if match:
-                    indexed[int(match.group(1))] = os.path.join(clips_dir, name)
+                if match and int(match.group(1)) >= first_number:
+                    indexed[int(match.group(1)) - first_number] = os.path.join(clips_dir, name)
 
         missing = []
         if indexed:
@@ -7612,7 +7666,7 @@ class VideoSegmentStitcher(ForceRerunMixin):
         for position, clip in enumerate(video_files):
             # Which segment this clip actually is, not merely where it sits in the list.
             index = seg_for_clip[position] if position < len(seg_for_clip) else position
-            destination = os.path.join(segments_dir, f"segment_{index:03d}.mp4")
+            destination = os.path.join(segments_dir, f"segment_{index + first_number:03d}.mp4")
             if position in spans:
                 first, need, have, rate = spans[position]
                 seconds = need / rate
