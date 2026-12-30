@@ -5517,8 +5517,9 @@ class StoryboardReferenceSaver:
                 fh.write(f"    prompt    : {_wrap(entry.get('prompt', '-'), 66, 16)}\n\n")
 
         by_ref = {}
-        for _, entry in saved:
-            by_ref.setdefault(entry.get("name", "?"), []).append(entry.get("view", "?"))
+        for number, (_, entry) in enumerate(saved, 1):
+            by_ref.setdefault(entry.get("name", "?"), []).append(
+                f"{number} {entry.get('view', '?')}")
 
         bar = "=" * 78
         rows = [bar, " REFERENCE SHEET SAVED", bar, f" Folder : {folder}",
@@ -5526,7 +5527,8 @@ class StoryboardReferenceSaver:
         for who, views in by_ref.items():
             rows.append(f" {who}")
             rows.append(f"     {', '.join(views)}")
-        rows += ["-" * 78, " references.txt lists every angle and the prompt behind it.", bar]
+        rows += ["-" * 78, " references.txt lists every angle and the prompt behind it.",
+                 " The numbers are for reference_pictures on the MiniMax H3 render node.", bar]
         report = "\n".join(rows)
         _safe_print(report)
         return {"ui": {"text": (report,)}, "result": (images, folder, report)}
@@ -6757,8 +6759,10 @@ def _minimax_frames(duration, fps):
 REFERENCE_MIN_FRAMES = 124
 
 
-def _clip_numbers(text, total, field):
-    """'4, 7-9' or 'all' -> zero-based segment indexes."""
+def _clip_numbers(text, total, field, what="clip",
+                  where="this song's clips. They count from 1 to {}, as in the timeline "
+                        "and the clip table."):
+    """'4, 7-9' or 'all' -> zero-based segment indexes, or those of another `what`."""
     text = text.strip().lower()
     if text == "all":
         return list(range(total))
@@ -6768,11 +6772,10 @@ def _clip_numbers(text, total, field):
             continue
         match = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
         if not match:
-            raise ValueError(f"{field}: '{part}' is not a clip number. Write for example 4, 7-9.")
+            raise ValueError(f"{field}: '{part}' is not a {what} number. Write for example 4, 7-9.")
         low, high = int(match[1]), int(match[2] or match[1])
         if not 1 <= low <= high <= total:
-            raise ValueError(f"{field}: '{part}' is outside this song's clips. They count from "
-                             f"1 to {total}, as in the timeline and the clip table.")
+            raise ValueError(f"{field}: '{part}' is outside " + where.format(total))
         out += range(low - 1, high)
     return out
 
@@ -6832,12 +6835,82 @@ def _load_picture(path):
     return torch.from_numpy(arr)[None, ...]
 
 
-def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None):
+# MiniMaxH3ReferenceToVideo takes nine pictures, and the start frame is one of them.
+MAX_REFERENCE_PICTURES = 8
+
+
+def _sheet_pictures(run_dir):
     """
-    [(kind, image)] for clip i: the singer, then the place. A connected picture wins
-    over the run's own reference sheet. The place is only used when one of the clip's
-    two cards is set there: a picture of another place would fight the start frame.
+    [(file, kind, name)] of the run's reference sheet, in the order THE REFERENCE SHEET
+    shows them. The folder can also hold pictures of an earlier sheet, so the list the
+    saver wrote decides, not the files.
     """
+    folder = os.path.join(run_dir, "references") if run_dir else ""
+    try:
+        with open(os.path.join(folder, "references.txt"), encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return []
+    return [(os.path.join(folder, file), kind, name) for file, name, kind in re.findall(
+        r"^(\S+\.png)\n    reference : (.*?)  \((\w+)\)$", text, flags=re.M)]
+
+
+def _picture_choices(text, sheet, total):
+    """
+    {segment index: [index into the sheet]} from reference_pictures. '1, 5, 13' goes
+    to every clip, and '7-9: 2, 6' replaces that for those clips.
+    """
+    everywhere, own = [], {}
+    for line in str(text or "").splitlines():
+        if not line.strip():
+            continue
+        if not sheet:
+            raise ValueError("reference_pictures: this run has no saved reference sheet yet. "
+                             "Render and save the references first, or leave the box empty.")
+        clips, colon, numbers = line.rpartition(":")
+        chosen = list(dict.fromkeys(_clip_numbers(
+            numbers, len(sheet), "reference_pictures", "picture",
+            "the reference sheet. Its pictures count from 1 to {}.")))
+        if not colon:
+            everywhere += [p for p in chosen if p not in everywhere]
+        else:
+            for i in _clip_numbers(clips, total, "reference_pictures"):
+                own[i] = chosen
+    return {i: own.get(i, everywhere) for i in range(total) if own.get(i, everywhere)}
+
+
+def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None,
+                        chosen=(), loaded=None):
+    """
+    [(kind, name, image)] for clip i: the people, then the places, then the objects.
+
+    `chosen` are pictures picked from the run's sheet, as (file, kind, name). They are
+    all used, after any connected ones. Without them the clip gets one singer and one
+    place: the connected pictures, or else the sheet's. That place is only used when
+    one of the clip's two cards is set there, because another one would fight the start
+    frame. `loaded` keeps the files read so far, so the clips share them.
+    """
+    loaded = {} if loaded is None else loaded
+
+    def load(path):
+        if path not in loaded:
+            loaded[path] = _load_picture(path)
+        return loaded[path]
+
+    connected = [(kind, "", batch[k:k + 1])
+                 for kind, batch in (("singer", singer_image), ("place", place_image))
+                 if batch is not None for k in range(batch.shape[0])]
+    if chosen:
+        for path, _kind, _name in chosen:
+            if not os.path.isfile(path):
+                raise ValueError(f"reference_pictures: '{path}' is missing. Queue the reference "
+                                 "sheet again, or choose another picture.")
+        rank = {"character": "singer", "scene": "place"}
+        out = connected + [(rank.get(kind, "prop"), name, load(path))
+                           for path, kind, name in chosen]
+        out.sort(key=lambda p: ("singer", "place", "prop").index(p[0]))
+        return _few_enough(out, i)
+
     plan = data.get("reference_plan") or {}
     kinds = {ref.get("id"): ref.get("kind") for ref in plan.get("references") or []}
     assigned = plan.get("assignment") or {}
@@ -6848,18 +6921,28 @@ def _reference_pictures(data, run_dir, i, singer_image=None, place_image=None):
         for view in views if name and folder else ():
             path = os.path.join(folder, f"{name}__{view}.png")
             if os.path.isfile(path):
-                return _load_picture(path)
+                return load(path)
         return None
 
-    singer = singer_image[:1] if singer_image is not None else from_run(
+    singer = None if singer_image is not None else from_run(
         next((r for r, kind in kinds.items() if kind == "character"), None),
         ("portrait", "three_quarter", "front"))
-    place = place_image[:1] if place_image is not None else from_run(
+    place = None if place_image is not None else from_run(
         next((assigned.get(str(c)) for c in (i, i + 1)
               if kinds.get(assigned.get(str(c))) == "scene"), None),
         ("wide", "eye_level", "empty"))
-    return [(kind, image) for kind, image in (("singer", singer), ("place", place))
-            if image is not None]
+    out = connected + [(kind, "", image) for kind, image in (("singer", singer), ("place", place))
+                       if image is not None]
+    out.sort(key=lambda p: p[0] == "place")
+    return _few_enough(out, i)
+
+
+def _few_enough(pictures, i):
+    if len(pictures) > MAX_REFERENCE_PICTURES:
+        raise ValueError(f"Clip {i + 1} would get {len(pictures)} reference pictures. H3 takes "
+                         f"{MAX_REFERENCE_PICTURES} besides the start frame; three to six is a "
+                         "good number.")
+    return pictures
 
 
 def _require_core_nodes(*names):
@@ -7027,15 +7110,28 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                "pictures, so the character and the place stay the same, but "
                                "without singing. Same numbers as singing_clips.",
                 }),
+                "reference_pictures": ("STRING", {
+                    "default": "", "multiline": True,
+                    "placeholder": "pictures from the reference sheet, e.g. 1, 5, 13",
+                    "tooltip": "Which pictures of THE REFERENCE SHEET go to H3 with the start "
+                               "frame, for singing_clips and reference_clips. Count them from 1, "
+                               "left to right; the SAVE node lists the numbers. Three to six is "
+                               "a good number, eight the most. Each one adds render time. Give "
+                               "some clips their own pictures on a line of their own:\n"
+                               "1, 5, 13\n7-9: 2, 6\n"
+                               "Empty: one picture of the singer, and one of the place when "
+                               "the clip is set there.",
+                }),
                 "ref_model": ("MODEL", {"lazy": True, "tooltip":
                     "MiniMax H3 ref2va transformer, for singing_clips and reference_clips. "
                     "Only loaded when a queue renders such clips."}),
                 "singer_image": ("IMAGE", {"tooltip":
-                    "Picture of the singer for those clips. Not connected: the character "
-                    "from the run's references folder."}),
+                    "Picture of the singer for those clips, or a batch of several. Not "
+                    "connected: the character from the run's references folder."}),
                 "place_image": ("IMAGE", {"tooltip":
-                    "Picture of the place, without people, for those clips. Not connected: "
-                    "the scene from the run's references folder that belongs to the clip."}),
+                    "Picture of the place, without people, for those clips, or a batch of "
+                    "several. Not connected: the scene from the run's references folder that "
+                    "belongs to the clip."}),
             }
         }
 
@@ -7069,13 +7165,15 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
     def check_lazy_status(self, storyboard_data, run_dir, model=None, clip=None,
                           video_vae=None, audio_vae=None, max_segments=999, resume=True,
                           singing_clips="", reference_clips="", ref_model="not connected",
-                          **_):
+                          reference_pictures="", **_):
         """Load H3 only when there is a clip to render, and only the model it needs."""
         segments = json.loads(storyboard_data).get("segments", [])
         pending, _done = self._split_segments(segments[:max_segments], run_dir, resume)
         if not pending:
             return []
         special = _reference_choices(singing_clips, reference_clips, segments)
+        if special:     # a mistake in the box shows before H3 is loaded
+            _picture_choices(reference_pictures, _sheet_pictures(run_dir), len(segments))
         first = ({"ref_model": ref_model} if pending[0][0] in special else {"model": model})
         return _missing_models(**first, clip=clip, video_vae=video_vae, audio_vae=audio_vae)
 
@@ -7113,7 +7211,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         seed, steps, sampler_name, scheduler, max_segments=999,
                         segments_per_queue=0, resume=True, seamless_chain=True,
                         save_untrimmed=True, singing_clips="", reference_clips="",
-                        ref_model=None, singer_image=None, place_image=None):
+                        ref_model=None, singer_image=None, place_image=None,
+                        reference_pictures=""):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -7157,13 +7256,17 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         remaining_after = len(pending) - len(batch)
         by_reference = bool(batch) and batch[0][0] in special
         song, pictures, wordless = None, {}, []
+        sheet = _sheet_pictures(run_dir)
+        chosen = _picture_choices(reference_pictures, sheet, len(segments)) if special else {}
+        loaded = {}
         for i in sorted(special):
             if i >= len(wanted):
                 continue
-            pictures[i] = _reference_pictures(data, run_dir, i, singer_image, place_image)
+            pictures[i] = _reference_pictures(data, run_dir, i, singer_image, place_image,
+                                              [sheet[p] for p in chosen.get(i, ())], loaded)
             prompts[i] = h3_prompt.build_reference(
                 raw_prompts[i] if i < len(raw_prompts) else "Smooth cinematic motion",
-                [kind for kind, _image in pictures[i]],
+                [(kind, name) for kind, name, _image in pictures[i]],
                 language=data.get("language", ""), **special[i])
         if by_reference:
             if ref_model is None:
@@ -7251,9 +7354,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             end_src = images[b:b + 1]
             end_desc = f"card {b + 1}"
             if by_reference:
-                end_src = pictures[i][0][1] if pictures[i] else start_src
-                end_desc = ("free, guided by " + (" and ".join(k for k, _p in pictures[i])
-                            + " reference" if pictures[i] else "the prompt only")
+                end_src = pictures[i][0][2] if pictures[i] else start_src
+                kinds = [kind for kind, _name, _image in pictures[i]]
+                shown = ", ".join(f"{kinds.count(k)} {k}" for k in dict.fromkeys(kinds))
+                if chosen.get(i):
+                    shown += " (sheet " + ", ".join(str(p + 1) for p in chosen[i]) + ")"
+                end_desc = ("free, guided by "
+                            + (f"pictures: {shown}" if kinds else "the prompt only")
                             + (", locked to the song" if singing else ""))
 
             banner_text = (
@@ -7290,7 +7397,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             if by_reference:
                 positive, latent = self._reference_conditioning(
                     graph, i, clip, video_vae, audio_vae, prompt, width, height, frames,
-                    [image for _kind, image in pictures[i]], first,
+                    [image for _kind, _name, image in pictures[i]], first,
                     _song_slice(song, (song_first - repeated) / fps, frames / fps + 1)
                     if singing else None)
             else:
@@ -7363,7 +7470,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             plan_rows.append(
                 f" clip {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames, {keep} kept  "
-                + (f"{'singing' if singing else 'reference'} clip  " if by_reference
+                + (f"{'singing' if singing else 'reference'} clip, {end_desc}  " if by_reference
                    else f"cards {a + 1}->{b + 1}  ") + f"seed {seed + i}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
