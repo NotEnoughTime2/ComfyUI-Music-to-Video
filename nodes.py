@@ -62,7 +62,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import conflicts, h3_prompt, resume_cache
+from . import conflicts, h3_prompt, model_files, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -510,10 +510,8 @@ def _classify_music(tempo, mode, energy, brightness, percussive, flatness):
 # track is indistinguishable from pop. A small Audio Spectrogram Transformer
 # fine-tuned on GTZAN actually names the genre; its label picks the look and
 # the heuristic becomes the fallback. Runs through transformers (already
-# shipped with ComfyUI); the ~350MB checkpoint auto-downloads to the HF cache
-# on first use. Failure of any kind just keeps the heuristic look.
-
-GENRE_MODEL_REPO = "dima806/music_genres_classification"
+# shipped with ComfyUI); model_files.py says where the ~350MB checkpoint lives.
+# Failure of any kind just keeps the heuristic look.
 
 # GTZAN label -> look table key. Anything unmapped keeps the heuristic look.
 GENRE_TO_LOOK = {
@@ -556,8 +554,9 @@ def _classify_genre_model(y, sr):
         y16 = librosa.resample(y.astype(np.float32), orig_sr=sr, target_sr=16000)
 
         device = 0 if torch.cuda.is_available() else -1
-        _safe_print(f"[MusicAnalysis] Genre model '{GENRE_MODEL_REPO}'...")
-        clf = pipeline("audio-classification", model=GENRE_MODEL_REPO, device=device)
+        source = model_files.genre_model(lambda text: _safe_print("[MusicAnalysis] " + text))
+        clf = pipeline("audio-classification", model=source or model_files.GENRE_REPO,
+                       device=device)
         results = clf({"raw": y16, "sampling_rate": 16000}, top_k=3)
         if not results:
             return None, 0.0
@@ -900,6 +899,10 @@ def _register_cuda12_dlls():
             pass
 
 
+def _say_segmenter(text):
+    _safe_print("[AudioLyricsSegmenter] " + text)
+
+
 def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
     from faster_whisper import WhisperModel  # noqa: F401  (ImportError handled by caller)
 
@@ -912,6 +915,8 @@ def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
     attempts = ([("cuda", "float16"), ("cuda", "int8_float16"), ("cuda", "int8"), ("cpu", "int8")]
                 if device == "cuda" else [("cpu", "int8"), ("cpu", "float32")])
 
+    source = model_files.faster_whisper(model_size, _say_segmenter) or model_size
+
     last = None
     cuda_hung = False
     for dev, compute_type in attempts:
@@ -920,7 +925,7 @@ def _transcribe_faster_whisper(audio_path, model_size, device, lyrics_hint=""):
         model = None
         try:
             _safe_print(f"[AudioLyricsSegmenter] faster-whisper '{model_size}' on {dev} ({compute_type})...")
-            model = WhisperModel(model_size, device=dev, compute_type=compute_type)
+            model = WhisperModel(source, device=dev, compute_type=compute_type)
             # condition_on_previous_text=False stops the classic sung-repetition
             # spiral ("I want a roof" x80): once the decoder starts echoing its
             # own context on a looping chorus it never recovers. The thresholds
@@ -957,7 +962,9 @@ def _transcribe_openai_whisper(audio_path, model_size, device, lyrics_hint=""):
     model = None
     try:
         _safe_print(f"[AudioLyricsSegmenter] openai-whisper '{model_size}' on {device}...")
-        model = openai_whisper.load_model(model_size, device=device)
+        model = openai_whisper.load_model(
+            model_size, device=device,
+            download_root=model_files.openai_whisper_root(model_size, _say_segmenter))
         result = model.transcribe(audio_path, word_timestamps=True,
                                   condition_on_previous_text=False,
                                   initial_prompt=(lyrics_hint or None))
@@ -994,11 +1001,12 @@ def _transcribe_transformers(audio_path, model_size, device, lyrics_hint=""):
     asr = None
     try:
         _safe_print(f"[AudioLyricsSegmenter] transformers '{repo}' on {device}...")
+        source = model_files.transformers_whisper(model_size, _say_segmenter) or repo
         try:
-            asr = pipeline("automatic-speech-recognition", model=repo, device=dev_index, dtype=dtype)
+            asr = pipeline("automatic-speech-recognition", model=source, device=dev_index, dtype=dtype)
         except TypeError:
             # transformers < 5 spells it torch_dtype
-            asr = pipeline("automatic-speech-recognition", model=repo, device=dev_index, torch_dtype=dtype)
+            asr = pipeline("automatic-speech-recognition", model=source, device=dev_index, torch_dtype=dtype)
 
         result = asr({"raw": samples, "sampling_rate": 16000},
                      return_timestamps="word", chunk_length_s=30, batch_size=8)
@@ -1026,7 +1034,7 @@ def _separate_vocals(audio_path):
     to a vocals-only WAV, or None.
     """
     try:
-        from demucs.api import Separator
+        import demucs.api  # noqa: F401  (loaded by model_files)
         import soundfile as sf
     except ImportError:
         return None
@@ -1035,7 +1043,7 @@ def _separate_vocals(audio_path):
     try:
         device = "cuda" if torch.cuda.is_available() else "cpu"
         _safe_print(f"[AudioLyricsSegmenter] demucs (htdemucs) isolating vocals on {device}...")
-        separator = Separator(model="htdemucs", device=device)
+        separator = model_files.demucs_separator(device, _say_segmenter)
         _origin, stems = separator.separate_audio_file(audio_path)
         vocals = stems.get("vocals")
         if vocals is None:
