@@ -11,14 +11,18 @@
  * moment it is written.
  *
  * It lives on the CLIP TABLE node. That node reads the run folder when a queue
- * starts; what the render node reports after that (the plan, each clip that starts,
- * each clip that is saved) is drawn in the same table, so it follows the render.
+ * starts; what other nodes report after that (each card that is rendered, the render
+ * plan, each clip that starts, each clip that is saved) is drawn in the same table, so it follows the render.
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
+import { chosenProject, nodesOf, onProjectPicked } from "./project.js";
 
 const TABLE = "SegmentTable";
-const SOURCES = { LTXSegmentsRender: 1, MiniMaxSegmentsRender: 1, SegmentTable: 1 };
+const SOURCES = {
+  StoryboardCardsRender: 1, StoryboardCardSaver: 1,
+  LTXSegmentsRender: 1, MiniMaxSegmentsRender: 1, SegmentTable: 1,
+};
 
 const STATUS_STYLE = {
   done:    { label: "done",      color: "#7fd67f", border: "#2f6b34" },
@@ -33,6 +37,7 @@ function viewURL(ref) {
     filename: ref.filename,
     subfolder: ref.subfolder || "",
     type: ref.type || "output",
+    v: ref.version || "",
   });
   return api.apiURL(`/view?${query}`);
 }
@@ -216,6 +221,11 @@ function applyBoard(node, raw) {
       row.status = "done";
       if (message.clip) row.clip = message.clip;
     }
+  } else if (message.kind === "cards") {
+    for (const row of state.rows) {
+      row.first = message.cards[row.cardA] || row.first;
+      row.last = message.cards[row.cardB] || row.last;
+    }
   } else {
     return;
   }
@@ -232,13 +242,47 @@ function receive(source, message, stored = false) {
   const text = all.join("");
   if (stored && source.__gapBoardSeen === text) return;
   source.__gapBoardSeen = text;
+  if (!stored) fetches++;      // news from a running queue beats a fetch under way
   const tables = source.comfyClass === TABLE ? [source]
     : (app.graph?.nodes || []).filter((n) => n.comfyClass === TABLE);
   for (const table of tables) for (const one of all) applyBoard(table, one);
 }
 
+/*
+ * A saved project does not need a queue to be shown: its table is fetched when a
+ * workflow is opened (or the page reloaded) and when another project is picked.
+ */
+let fetches = 0;
+async function showSaved() {
+  const tables = nodesOf(TABLE);
+  if (!tables.length) return;
+  const mine = ++fetches;
+  const project = chosenProject();
+  let plan = null;
+  if (project) {
+    const h3 = nodesOf("MiniMaxSegmentsRender").length && !nodesOf("LTXSegmentsRender").length;
+    try {
+      const query = new URLSearchParams({ project, h3: h3 ? "1" : "0" });
+      const resp = await api.fetchApi(`/music_video/clip_table?${query}`, { cache: "no-store" });
+      plan = resp.ok ? await resp.json() : null;
+    } catch (err) {
+      console.error("[VideoClipMaker] could not read the saved clip table:", err);
+    }
+  }
+  if (mine !== fetches) return;     // something newer was asked or drawn meanwhile
+  for (const table of tables) applyBoard(table, JSON.stringify(plan || { kind: "plan", rows: [] }));
+}
+
 app.registerExtension({
   name: "Geekatplay.VideoClipMaker.SegmentBoard",
+
+  afterConfigureGraph() {
+    showSaved();
+  },
+
+  nodeCreated(node) {
+    onProjectPicked(node, showSaved);
+  },
 
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (!SOURCES[nodeData.name]) return;

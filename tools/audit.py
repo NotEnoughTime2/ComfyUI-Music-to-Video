@@ -1080,6 +1080,68 @@ h3_table = json.loads(cm["SegmentTable"]().build_table(json.dumps(song), "", wor
     "27": {"class_type": "MiniMaxSegmentsRender", "inputs": {}}})["ui"]["gap_board"][0])["rows"]
 check("the clip table counts H3's frames in an H3 workflow",
       h3_table[0]["frames"] == n._minimax_frames(6.0, 24), h3_table[0]["frames"])
+with tempfile.TemporaryDirectory(dir=n.folder_paths.get_output_directory()) as run_:
+    cards_ = json.loads(cm["StoryboardCardSaver"]().save_card(
+        torch.zeros((4, 8, 8, 3)), 1, json.dumps(song), run_)["ui"]["gap_board"][0])
+    check("saved cards are reported to the clip table",
+          cards_["kind"] == "cards" and sorted(cards_["cards"]) == ["0", "1", "2", "3"]
+          and all(c and c["version"] for c in cards_["cards"].values()), cards_)
+
+check("a card is shown as soon as it is stored or read back", all(
+    json.loads(cls().__getattribute__(cls.FUNCTION)(**kw_)["ui"]["gap_board"][0])["cards"].keys() == {"2"}
+    for cls, kw_ in ((cm["GAPStoreCachedImage"], {"image": torch.zeros((1, 8, 8, 3))}),
+                     (cm["GAPLoadCachedImage"], {}))
+    for kw_ in [dict(kw_, key="audit_card", board=n.resume_cache.card_message(2, "audit_card"))]))
+os.remove(n.resume_cache._image_path("audit_card"))
+saved_ = os.path.join(n._runs_root(), "audit_table__20260101-000000__abc123")
+os.makedirs(saved_)
+try:
+    json.dump(song, open(os.path.join(saved_, "project.json"), "w"))
+    check("a saved project's table needs no queue",
+          len(n.saved_clip_table(os.path.basename(saved_), True)["rows"]) == 3)
+    check("no table for an unknown project or a path",
+          n.saved_clip_table("nope") is None and n.saved_clip_table("../" + os.path.basename(root)) is None)
+
+    all_in_one_ = ["SongTimelineReview", "StoryboardProjectSave", "StoryboardCardsRender",
+                   "StoryboardCardReview", "MiniMaxSegmentsRender", "VideoSegmentStitcher"]
+
+    def status_(project=os.path.basename(saved_), nodes=all_in_one_, **kw):
+        return n.saved_status(project, nodes, "final.mp4", **kw)
+
+    def touch_(name, when=None):
+        path = os.path.join(saved_, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        if when:
+            os.utime(path, (when, when))
+
+    check("status: a new project starts at step 1", "--> STEP 1" in status_(""))
+    check("status: missing cards", "--> STEP 2" in status_() and "0/4" in status_())
+    check("status: says that STOP 1 is still paused",
+          "STOP 1" in status_(stop1=False) and "on STOP 1 to APPROVED" not in status_(stop1=True))
+    for i_ in range(4):
+        touch_(f"cards/card_{i_ + 1:04d}.png")
+    check("status: missing clips", "--> STEP 3" in status_() and "0/3" in status_())
+    check("status: Part 2 sends you to Part 3 for the clips",
+          "Part 3" in status_(nodes=["StoryboardProjectLoad", "StoryboardCardsRender"]))
+    touch_("clips/clip_001.mp4", 1000)
+    touch_("final.mp4", 2000)
+    check("status: counts the project's own clips, and a video of some clips is not final",
+          "--> STEP 3" in status_() and "1/3" in status_() and "only a part" in status_())
+    touch_("clips/clip_002.mp4", 3000)
+    touch_("clips/clip_003.mp4", 3000)
+    check("status: all clips there, join again", "--> STEP 4" in status_())
+    touch_("final.mp4", 4000)
+    check("status: done", "DONE" in status_() and "final.mp4" in status_())
+    check("status: the node says the same as the page", cm["MusicVideoStatus"]().report(
+        "video", "LTX", "other.mp4", json.dumps(song), saved_, {str(i): {
+            "class_type": t, "inputs": {"output_filename": "final.mp4"}} for i, t in enumerate(all_in_one_)}
+    )["result"][0] == status_())
+    check("status: a path as file name stays in the project",
+          saved_ in n.saved_status(os.path.basename(saved_), all_in_one_, "../../final.mp4"))
+finally:
+    shutil.rmtree(saved_)
+
 for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
     paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"',
                         open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read())

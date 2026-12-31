@@ -102,6 +102,13 @@ def _read_image(path):
     return torch.from_numpy(array)[None, ...]
 
 
+def card_message(index, key):
+    """Tells the clip table that the card at this position is this stored image."""
+    return json.dumps({"kind": "cards", "cards": {index: {
+        "filename": key + ".png", "subfolder": "storyboard_projects/_resume_cache",
+        "type": "output"}}})
+
+
 def has_image(key):
     """True only for a file that really decodes, so a damaged one is re-rendered."""
     if not key or not os.path.isfile(_image_path(key)):
@@ -148,19 +155,25 @@ def model_fingerprint(workflow, node_id, inputs):
         return None
 
 
+def _shown(board, image):
+    """The image, and for the clip table on the page the message that it exists."""
+    return {"ui": {"gap_board": (board,)}, "result": (image, )} if board else (image, )
+
+
 class GAPLoadCachedImage:
     """Internal: used by the render nodes in place of a sampler chain."""
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"key": ("STRING", {"default": ""})}}
+        return {"required": {"key": ("STRING", {"default": ""})},
+                "optional": {"board": ("STRING", {"default": ""})}}
 
     RETURN_TYPES = ("IMAGE", )
     FUNCTION = "load"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
-    def load(self, key):
-        return (_read_image(_image_path(key)), )
+    def load(self, key, board=""):
+        return _shown(board, _read_image(_image_path(key)))
 
 
 class GAPStoreCachedImage:
@@ -173,13 +186,14 @@ class GAPStoreCachedImage:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"image": ("IMAGE", ), "key": ("STRING", {"default": ""})}}
+        return {"required": {"image": ("IMAGE", ), "key": ("STRING", {"default": ""})},
+                "optional": {"board": ("STRING", {"default": ""})}}
 
     RETURN_TYPES = ("IMAGE", )
     FUNCTION = "store"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
-    def store(self, image, key):
+    def store(self, image, key, board=""):
         from PIL import Image
         array = _to_uint8(image[0])
         try:
@@ -188,4 +202,5 @@ class GAPStoreCachedImage:
             _replace(path + ".tmp", path)
         except OSError as exc:
             _say(f"[ResumeCache] Could not save an image ({exc}); it will be redone next queue.")
-        return (torch.from_numpy(array.astype(np.float32) / 255.0)[None, ...], )
+            board = ""
+        return _shown(board, torch.from_numpy(array.astype(np.float32) / 255.0)[None, ...])

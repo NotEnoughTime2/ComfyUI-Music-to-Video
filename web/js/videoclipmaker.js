@@ -9,6 +9,7 @@
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
+import { chosenProject, nodesOf, onChange, onProjectPicked, valueOf } from "./project.js";
 
 /*
  * ComfyUI only renders a node's `ui.text` payload for its own PreviewAny node
@@ -20,7 +21,7 @@ import { api } from "../../../scripts/api.js";
  */
 
 const READOUT_NODES = {
-  MusicVideoStatus:     { min: 260, accent: "#ffb44d" },
+  MusicVideoStatus:     { min: 260, accent: "#ffb44d", wrap: true },
   SongTimelineReview:   { min: 240, accent: "#7fd67f" },
   StoryboardCardReview: { min: 200, accent: "#7fd67f" },
   StoryboardCardSaver:  { min: 120, accent: "#8fb6ff" },
@@ -50,7 +51,8 @@ function readout(node) {
     fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace",
     fontSize: "10px",
     lineHeight: "1.3",
-    whiteSpace: "pre",
+    whiteSpace: cfg.wrap ? "pre-wrap" : "pre",
+    overflowWrap: "anywhere",
     color: cfg.accent,
     background: "#0e1116",
     border: "1px solid #2b3340",
@@ -87,7 +89,108 @@ function paint(node, message) {
   if (Array.isArray(text)) text = text.join("");
   if (typeof text !== "string" || !text.length) return;
   readout(node).textContent = text;
+  remember(node, message);
 }
+
+/*
+ * ComfyUI forgets what the nodes showed when the page is reloaded. The last text of each
+ * panel is kept in the browser, per workflow, and put back when the workflow is opened.
+ */
+const KEPT = "Geekatplay.VideoClipMaker.readouts";
+const KEPT_WORKFLOWS = 8;
+
+function kept() {
+  try {
+    return JSON.parse(localStorage.getItem(KEPT)) || {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function remember(node, message) {
+  const id = app.graph?.id;
+  if (!id || node.graph !== app.graph) return;
+  const { [id]: mine = {}, ...others } = kept();
+  mine[node.id] = { type: node.comfyClass, text: message.text, gap_conflicts: message.gap_conflicts };
+  const newest = [...Object.entries(others).slice(1 - KEPT_WORKFLOWS), [id, mine]];
+  try {
+    localStorage.setItem(KEPT, JSON.stringify(Object.fromEntries(newest)));
+  } catch (err) {
+    localStorage.removeItem(KEPT);      // storage is full: it belongs to ComfyUI first
+  }
+}
+
+function restore() {
+  for (const [id, { type, ...message }] of Object.entries(kept()[app.graph?.id] || {})) {
+    const node = app.graph.getNodeById?.(Number(id));
+    if (node?.comfyClass !== type || readout(node).textContent !== PLACEHOLDER) continue;
+    node.onExecuted?.(message);         // the conflict lists of STOP 1 listen there too
+  }
+}
+
+/*
+ * WHERE AM I? runs when a queue starts, so by itself it would miss everything that queue
+ * makes, and it does not run at all while STOP 1 is paused. So its text is fetched too.
+ */
+const STATUS = "MusicVideoStatus";
+let statusAsked = 0;
+let statusTimer = null;
+
+async function showStatus() {
+  const project = chosenProject();
+  const panels = nodesOf(STATUS);
+  if (!panels.length || project === null) return;
+  const mine = ++statusAsked;
+  const query = new URLSearchParams({
+    project,
+    nodes: [...new Set(app.graph.nodes.map((n) => n.comfyClass))].join(","),
+  });
+  for (const [key, type, box] of [["stop1", "SongTimelineReview", "approve_timeline"],
+                                  ["stop2", "StoryboardCardReview", "approve_cards"]]) {
+    const [stop] = nodesOf(type);
+    if (stop) query.set(key, valueOf(stop, box) ? "1" : "0");
+  }
+  const [join] = nodesOf("VideoSegmentStitcher");
+  query.set("final", valueOf(join ?? panels[0], "output_filename") || "");
+  try {
+    const resp = await api.fetchApi(`/music_video/status?${query}`, { cache: "no-store" });
+    if (!resp.ok || mine !== statusAsked) return;
+    const { text } = await resp.json();
+    for (const panel of panels) readout(panel).textContent = text;
+  } catch (err) {
+    console.error("[VideoClipMaker] could not read the project's status:", err);
+  }
+}
+
+function scheduleStatus() {
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(showStatus, 500);
+}
+
+app.registerExtension({
+  name: "Geekatplay.VideoClipMaker.Reopen",
+
+  afterConfigureGraph() {
+    restore();
+    showStatus();
+  },
+
+  nodeCreated(node) {
+    onProjectPicked(node, scheduleStatus);
+    if (node.comfyClass === "SongTimelineReview") onChange(node, "approve_timeline", scheduleStatus);
+    if (node.comfyClass === "StoryboardCardReview") onChange(node, "approve_cards", scheduleStatus);
+    if (node.comfyClass === STATUS) {
+      // Its boxes only matter to old workflows, see MusicVideoStatus in nodes.py.
+      for (const widget of node.widgets || []) if (widget.name !== "gap_readout") widget.hidden = true;
+    }
+  },
+
+  setup() {
+    for (const event of ["executed", "execution_success", "execution_error", "execution_interrupted"]) {
+      api.addEventListener(event, scheduleStatus);
+    }
+  },
+});
 
 app.registerExtension({
   name: "Geekatplay.VideoClipMaker.Readout",
