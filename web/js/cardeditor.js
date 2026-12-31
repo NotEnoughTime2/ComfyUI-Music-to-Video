@@ -3,7 +3,8 @@
  *
  * The card editor: a large window that opens when a card in CLIP TABLE is clicked.
  * It shows the picture and the words it is rendered from, renders new pictures of that
- * one card, and keeps every try.
+ * one card, and keeps every try. The motion prompts of the clips beside the card can be
+ * changed there too; they are used when those clips are rendered.
  *
  * "Render card" queues one node of its own (StoryboardCardRedo) with the models and
  * settings of RENDER ALL CARDS. Nothing else of the workflow runs, so it works while a
@@ -11,6 +12,7 @@
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
+import { nodesOf, valueOf } from "./project.js";
 
 const RENDER_ALL = "StoryboardCardsRender";
 const ROUTE = "/music_video/card";
@@ -27,10 +29,17 @@ export function viewURL(ref) {
   return api.apiURL(`/view?${query}`);
 }
 
+// Which clips sing or use reference pictures is only written in the workflow.
+function clipBoxes() {
+  const [node] = nodesOf("MiniMaxSegmentsRender");
+  return { singing: valueOf(node, "singing_clips") || "",
+    reference: valueOf(node, "reference_clips") || "" };
+}
+
 export async function changeCard(project, card, action, value) {
   const resp = await api.fetchApi(ROUTE, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ project, card, action, value }),
+    body: JSON.stringify({ project, card, action, value, boxes: clipBoxes() }),
   });
   const state = await resp.json().catch(() => ({ error: `ComfyUI answered ${resp.status}.` }));
   if (state?.error) throw new Error(state.error);
@@ -39,8 +48,8 @@ export async function changeCard(project, card, action, value) {
 }
 
 async function readCard(project, card) {
-  const resp = await api.fetchApi(`${ROUTE}?${new URLSearchParams({ project, card })}`,
-    { cache: "no-store" });
+  const resp = await api.fetchApi(`${ROUTE}?${new URLSearchParams({ project, card,
+    ...clipBoxes() })}`, { cache: "no-store" });
   const state = resp.ok ? await resp.json() : null;
   if (!state) throw new Error("This card is not in a saved project.");
   return state;
@@ -154,6 +163,7 @@ export function openCard(project, card) {
 class CardEditor {
   constructor(project) {
     this.project = project;
+    this.motion = new Map();     // clip number -> its box
     this.before = document.activeElement;
     this.shade = make("div", {
       position: "fixed", inset: "0", zIndex: "9000", background: "rgba(0,0,0,.65)",
@@ -189,6 +199,7 @@ class CardEditor {
   // Runs one press of a button; what goes wrong is said in the window.
   async run(work) {
     this.message = "";
+    this.saved = false;
     try {
       await work();
     } catch (err) {
@@ -198,9 +209,26 @@ class CardEditor {
   }
 
   async saveWords() {
-    if (this.state && this.text && this.text.value !== this.state.words) {
-      this.state = await changeCard(this.project, this.state.card, "words", this.text.value);
+    if (!this.state || !this.text) return;
+    const { card, words, clips } = this.state;
+    if (this.text.value !== words) {
+      this.state = await changeCard(this.project, card, "words", this.text.value);
     }
+    for (const clip of clips) {
+      const box = this.motion.get(clip.number);
+      if (box && box.value !== clip.prompt) {
+        this.state = await changeCard(this.project, card, "motion",
+          { clip: clip.number, words: box.value });
+      }
+    }
+  }
+
+  // Draws the window again without losing what was typed and not saved yet.
+  redraw() {
+    const typed = [this.text?.value, new Map([...this.motion].map(([n, box]) => [n, box.value]))];
+    this.draw();
+    if (typed[0] !== undefined) this.text.value = typed[0];
+    for (const [n, value] of typed[1]) if (this.motion.has(n)) this.motion.get(n).value = value;
   }
 
   // Typed words are never lost: they are saved when the window closes or turns the page.
@@ -230,14 +258,12 @@ class CardEditor {
 
   arrived(run, card) {
     if (this.state?.run !== run || this.state.card !== card) return;
-    const typed = this.text?.value;
     this.run(async () => {
       const state = await readCard(this.project, card);
       if (this.state?.card !== card) return;
       this.state = state;
       this.look = null;
-      this.draw();
-      if (typed !== undefined) this.text.value = typed;
+      this.redraw();
     });
   }
 
@@ -251,8 +277,9 @@ class CardEditor {
       return;
     }
     const job = [...running.values()].find(mine);
-    this.line.textContent = job ? `Card ${cardsOf(job)}: ${job.state}...` : this.message || "";
-    this.line.style.color = job ? "#ffb44d" : "#ff8f8f";
+    this.line.textContent = job ? `Card ${cardsOf(job)}: ${job.state}...`
+      : this.message || (this.saved ? "Saved." : "");
+    this.line.style.color = job ? "#ffb44d" : this.message ? "#ff8f8f" : "#7fd67f";
     this.renderButton.disabled = !!job;
     this.renderButton.style.opacity = job ? ".5" : "1";
   }
@@ -320,10 +347,8 @@ class CardEditor {
         img.alt = "";
         cell.append(img, `picture ${one.n}${one.n === s.chosen ? ", in use" : ""}`);
         cell.addEventListener("click", () => {
-          const typed = this.text.value;
           this.look = one.n;
-          this.draw();
-          this.text.value = typed;
+          this.redraw();
         });
         strip.appendChild(cell);
       }
@@ -347,7 +372,8 @@ class CardEditor {
     actions.appendChild(this.renderButton);
     actions.appendChild(button("Save the words", () => this.run(async () => {
       await this.saveWords();
-      this.message = "";
+      this.redraw();
+      this.saved = true;
     })));
     const shown = other || used;
     if (shown && s.tries.length > 1) {
@@ -377,9 +403,10 @@ class CardEditor {
     foot.append(actions, this.line);
 
     const clips = make("div", { borderTop: "1px solid #2b3340", marginTop: "8px",
-      paddingTop: "10px" });
+      paddingTop: "10px", display: "flex", gap: "16px", flexWrap: "wrap" });
+    this.motion.clear();
     for (const clip of s.clips) {
-      const row = make("div", { marginBottom: "10px" });
+      const row = make("div", { flex: "1 1 420px", minWidth: "0" });
       row.appendChild(make("div", { color: "#8fb6ff" }, `Clip ${clip.number} `
         + `${clip.role === "starts" ? "starts" : "ends"} with this card   ${clip.time}`
         + (clip.rendered ? "   (rendered)" : "")));
@@ -390,11 +417,30 @@ class CardEditor {
       if (clip.lyric && clip.lyric !== "(instrumental)") {
         row.appendChild(make("div", {}, `Lyric: ${clip.lyric}`));
       }
-      if (clip.prompt) {
-        const more = make("details", { color: DIM });
-        more.appendChild(make("summary", { cursor: "pointer" }, "Motion prompt"));
-        more.appendChild(make("div", { whiteSpace: "pre-wrap" }, clip.prompt));
-        row.appendChild(more);
+      if (clip.written) {
+        const name = make("label", { display: "block", fontWeight: "600", margin: "6px 0" },
+          `Motion prompt of clip ${clip.number}`);
+        const motion = make("textarea", { width: "100%", height: "260px", boxSizing: "border-box",
+          background: "#151a21", color: "#eef2f7", border: "1px solid #3a4556",
+          borderRadius: "5px", padding: "10px", marginTop: "5px", resize: "vertical",
+          font: "14px/1.5 system-ui, sans-serif" });
+        motion.value = clip.prompt;
+        this.motion.set(clip.number, motion);
+        name.appendChild(motion);
+        row.appendChild(name);
+        const notes = [];
+        if (clip.action) {
+          notes.push("The action for this clip in singing_clips replaces the description here: "
+            + `"${clip.action}". Change it there.`);
+        }
+        if (clip.promptNewer) {
+          notes.push("This clip was rendered with an earlier motion prompt. It stays as it is.");
+        }
+        for (const note of notes) row.appendChild(make("div", { color: "#ffb44d" }, note));
+        row.appendChild(make("div", { color: DIM, margin: "2px 0 8px" }, "Used when the clip is "
+          + "rendered. A queue that is already running keeps the words it started with."));
+        row.appendChild(button(`Clip ${clip.number} as first written`,
+          () => { motion.value = clip.written; }));
       }
       clips.appendChild(row);
     }

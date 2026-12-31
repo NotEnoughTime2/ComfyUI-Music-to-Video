@@ -1,5 +1,6 @@
 """
-Changes made to single storyboard cards of a project, from the editor in CLIP TABLE.
+Changes made to single storyboard cards of a project, and to the motion prompts of its
+clips, from the editor in CLIP TABLE.
 
 Kept in <run>/card_edits.json, next to the pictures in <run>/card_tries/. The card
 prompts in project.json stay as they were written, so nothing else has to know that a
@@ -66,6 +67,32 @@ def words(entry, written):
     return entry["words"] if entry.get("words") and entry.get("words_for") == written else written
 
 
+def _set_words(entry, text, written):
+    entry.pop("words", None)
+    entry.pop("words_for", None)
+    if text.strip() and text != written:
+        entry.update(words=text, words_for=written)
+
+
+def motion_prompts(data, written):
+    """The motion prompt of every clip, with the edited ones in place."""
+    edits = data.get("motion", {})
+    return [words(edits.get(str(i)) or {}, text) for i, text in enumerate(written)]
+
+
+def motion_key(run_dir):
+    return json.dumps(load(run_dir).get("motion", {}), sort_keys=True)
+
+
+def motion_is_newer(data, clip, file):
+    """True when the motion prompt was changed after this clip was rendered."""
+    made = (data.get("motion", {}).get(str(clip)) or {}).get("made")
+    try:
+        return made is not None and made == os.path.getmtime(file)
+    except OSError:
+        return False
+
+
 def ticked(data):
     return sorted(int(i) for i, entry in data["cards"].items() if entry.get("redo"))
 
@@ -111,11 +138,17 @@ def _in_use(entry):
 
 def save_words(run_dir, index, text, written):
     with _change(run_dir) as data:
-        entry = data["cards"].setdefault(str(index), {})
-        entry.pop("words", None)
-        entry.pop("words_for", None)
-        if text.strip() and text != written:
-            entry.update(words=text, words_for=written)
+        _set_words(data["cards"].setdefault(str(index), {}), text, written)
+
+
+def save_motion(run_dir, clip, text, written, file):
+    """`file` is where the clip is saved, once it is rendered."""
+    with _change(run_dir) as data:
+        entry = {}
+        _set_words(entry, text, written)
+        if entry and os.path.isfile(file):
+            entry["made"] = os.path.getmtime(file)
+        data.setdefault("motion", {})[str(clip)] = entry
 
 
 def tick(run_dir, index, on):

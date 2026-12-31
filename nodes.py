@@ -6439,6 +6439,8 @@ class KeyframePairBatcher(ForceRerunMixin):
 
         data = json.loads(storyboard_data)
         anim_prompts = json.loads(animation_prompts)
+        run_dir = json.loads(storyboard_data).get("run_dir")
+        anim_prompts = card_edits.motion_prompts(card_edits.load(run_dir), anim_prompts)
         segments = data.get("segments", [])
 
         batch_size = images.shape[0]
@@ -6643,7 +6645,7 @@ def _segments_cache_key(kwargs):
                       if f.startswith("clip_") and f.endswith(".mp4"))
     except OSError:
         have = []
-    return f"{clips_dir}|{len(have)}|" + ",".join(have)
+    return f"{clips_dir}|{len(have)}|" + ",".join(have) + "|" + card_edits.motion_key(run_dir)
 
 
 def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
@@ -6700,6 +6702,7 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
             "changed": ([c + 1 for c in card_edits.changed_cards(edits, idx, clip_path)]
                         if clip_done else []),
             "prompt": text or "",
+            "promptNewer": clip_done and card_edits.motion_is_newer(edits, idx, clip_path),
             "lyric": str(seg.get("lyrics", "")),
             "status": "done" if clip_done else ("queued" if i in queued else "pending"),
         })
@@ -6737,6 +6740,7 @@ def _load_handoff(run_dir, prev_idx):
 
 def _clip_table_board(segments, prompts, run_dir, fps, deck, for_h3):
     """What CLIP TABLE draws, read from the run folder."""
+    prompts = card_edits.motion_prompts(card_edits.load(run_dir), prompts)
     rows = _board_rows(segments, prompts, run_dir, fps=fps, deck=deck,
                        budget=None if for_h3 else VIDEO_PROMPT_BUDGETS.get("LTX 2.5"),
                        frames_fn=_minimax_frames if for_h3 else None)
@@ -6785,8 +6789,17 @@ def _card_clips(run_dir, index, total):
     return {i: file for i, file in files.items() if os.path.isfile(file)}
 
 
-def card_state(project, index):
-    """Everything the card editor shows about one card, or None when it does not exist."""
+def _reference_clip_kinds(boxes, segments):
+    """What singing_clips and reference_clips, as they stand on the page, say about each clip."""
+    try:
+        return _reference_choices(boxes.get("singing", ""), boxes.get("reference", ""), segments)
+    except ValueError:
+        return {}       # a mistake in a box is reported by the render node
+
+
+def card_state(project, index, boxes=None):
+    """Everything the card editor shows about one card, or None when it does not exist.
+    `boxes` holds singing_clips and reference_clips of the workflow that is open."""
     saved = _saved_project(project)
     if not saved:
         return None
@@ -6806,7 +6819,9 @@ def card_state(project, index):
         tries.append({"n": chosen, "words": written, "seed": None, "picture": picture})
     plan = data.get("reference_plan") or {}
     names = {ref["id"]: ref.get("name") or ref["id"] for ref in plan.get("references") or []}
-    motion = data.get("animation_prompts") or []
+    first_motion = data.get("animation_prompts") or []
+    motion = card_edits.motion_prompts(edits, first_motion)
+    special = _reference_clip_kinds(boxes or {}, segments)
     clips = []
     for i, role in ((index - 1, "ends"), (index, "starts")):
         if not 0 <= i < len(segments):
@@ -6816,6 +6831,10 @@ def card_state(project, index):
             "number": i + 1, "role": role,
             "time": f"{_fmt_time(seg.get('start_time', 0))} -> {_fmt_time(seg.get('end_time', 0))}",
             "lyric": str(seg.get("lyrics", "")), "prompt": motion[i] if i < len(motion) else "",
+            "written": first_motion[i] if i < len(motion) else "",
+            # Typed in singing_clips, it takes the place of the description in the prompt.
+            "action": special.get(i, {}).get("action", ""),
+            "promptNewer": card_edits.motion_is_newer(edits, i, file),
             "rendered": os.path.isfile(file),
             "changed": index in card_edits.changed_cards(edits, i, file)})
     return {"run": os.path.basename(run_dir), "card": index, "total": len(prompts),
@@ -6825,14 +6844,21 @@ def card_state(project, index):
             "reference": names.get((plan.get("assignment") or {}).get(str(index)), "")}
 
 
-def change_card(project, index, action, value):
+def change_card(project, index, action, value, boxes=None):
     """One press of a button in the card editor. Returns the new card_state()."""
-    state = card_state(project, index)
+    state = card_state(project, index, boxes)
     if not state:
         raise ValueError("This card is not in a saved project.")
     run_dir = _saved_project(project)[0]
     if action == "words":
         card_edits.save_words(run_dir, index, str(value), state["written"])
+    elif action == "motion":
+        clip = next((c for c in state["clips"] if c["number"] == value["clip"]), None)
+        if not clip or not clip["written"]:
+            raise ValueError(f"Card {index + 1} has no clip {value['clip']} beside it.")
+        number = clip["number"] - 1
+        card_edits.save_motion(run_dir, number, str(value["words"]), clip["written"],
+                               _clip_path(run_dir, number))
     elif action == "redo":
         if value and not state["tries"]:
             raise ValueError(f"Card {index + 1} has no picture yet.")
@@ -6845,7 +6871,7 @@ def change_card(project, index, action, value):
                             _card_clips(run_dir, index, state["total"] - 1))
     else:
         raise ValueError(f"Unknown action '{action}'.")
-    return card_state(project, index)
+    return card_state(project, index, boxes)
 
 
 def register_project_routes():
@@ -6870,7 +6896,7 @@ def register_project_routes():
         ask = request_.query
         number = int(ask["card"]) if ask.get("card", "").isdigit() else -1
         return web.json_response(await asyncio.to_thread(
-            card_state, ask.get("project", ""), number))
+            card_state, ask.get("project", ""), number, ask))
 
     @routes.post("/music_video/card")
     async def _change_card(request_):
@@ -6878,7 +6904,7 @@ def register_project_routes():
             ask = await request_.json()
             return web.json_response(await asyncio.to_thread(
                 change_card, str(ask["project"]), int(ask["card"]), ask["action"],
-                ask.get("value")))
+                ask.get("value"), ask.get("boxes") or {}))
         except (ValueError, KeyError, TypeError, OSError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -7105,7 +7131,8 @@ class LTXSegmentsRender(ForceRerunMixin):
         _stage_cleanup("LTXSegmentsRender")
         data = json.loads(storyboard_data)
         segments = data.get("segments", [])
-        prompts = json.loads(animation_prompts)
+        prompts = card_edits.motion_prompts(card_edits.load(run_dir),
+                                            json.loads(animation_prompts))
         if not segments:
             raise ValueError("The storyboard has no clips - run Part 1 first.")
         if images.shape[0] < 2:
@@ -7983,7 +8010,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         _stage_cleanup("MiniMaxSegmentsRender")
         data = json.loads(storyboard_data)
         segments = data.get("segments", [])
-        prompts = json.loads(animation_prompts)
+        prompts = card_edits.motion_prompts(card_edits.load(run_dir),
+                                            json.loads(animation_prompts))
         if not segments:
             raise ValueError("The storyboard has no clips - run Part 1 first.")
         if images.shape[0] < 2:
