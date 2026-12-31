@@ -481,6 +481,22 @@ good start.
 `StoryboardCardReview` checks the deck against the card count the timeline requires and
 holds there until you flip `approve_cards`.
 
+**Redo a single card.** Click a card in **CLIP TABLE** (`SegmentTable`). A large window shows the
+picture, the prompt it is rendered from and the clips that use it.
+
+* **Render card** renders that one card with the words in the box and a new seed. No other step
+  runs, so it also works while a stop is paused, and in a project you opened again.
+* The new picture appears beside the old one. The old one stays in use until you press
+  **Use this one**. Every try is kept in `<run>/card_tries/`, and you can go back to any of them.
+* **redo**, under each card in the table, marks a card. **Render ticked cards** renders all marked
+  ones, and so does a normal queue. STOP 2 lets no clip start while a new picture waits for your
+  choice, also when it is approved.
+* Clips are never rendered again by this. A clip that was made before one of its cards changed says
+  so in the table.
+
+The prompts in `project.json` stay as they were written; changes are in `<run>/card_edits.json`.
+Another seed or size on RENDER ALL CARDS, or new prompts, still make a whole new deck.
+
 ### 7. Video &mdash; resumable, memory-safe batches
 
 `LTXSegmentsRender` expands into one complete LTX 2.5 first/last-frame chain **per
@@ -615,6 +631,8 @@ output/storyboard_projects/<project>__<date-time>__<id>/
 ├── song.wav                a copy of your song, so the final mux always finds it
 ├── references/             every reference angle + references.txt
 ├── cards/                  card_0001.png ...
+├── card_tries/             every picture of a card you redid
+├── card_edits.json         what you changed in the card editor
 ├── clips/                  clip_001.mp4 ... straight from the video model
 ├── clips_untrimmed/        clip_001_full.mp4 ... H3 clips before trimming
 ├── segments/               segment_001.mp4 ... each with its own slice of the song
@@ -670,7 +688,7 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | **`StageMemoryCleaner`** | Unloads models from VRAM between stages. |
 | **`LTXSegmentsRender`** | Renders LTX 2.5 clips in resumable batches and reports the live feed. |
 | **`MiniMaxSegmentsRender`** | Renders MiniMax H3 clips with the same batching and resume behavior. Can render chosen clips as singing or reference clips. |
-| **`SegmentTable`** | Every clip in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. Cards and clips appear as they are rendered, and the table fills by itself when a project is opened. |
+| **`SegmentTable`** | Every clip in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. Cards and clips appear as they are rendered, and the table fills by itself when a project is opened. Click a card to change its prompt and render it again. |
 | **`SegmentVideoSaver`** | Writes each clip to `<run>/clips/` under its number, plus the handoff frame the next clip starts from. |
 | **`VideoSegmentStitcher`** | Joins the clips, slices the song per clip, muxes the final cut. |
 | **`KeyframePairBatcher`** | *Utility.* Manual per-clip mode. |

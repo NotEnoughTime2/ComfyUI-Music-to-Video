@@ -1080,6 +1080,89 @@ try:
 finally:
     shutil.rmtree(saved_)
 
+# ---- redoing single cards from CLIP TABLE -----------------------------------
+from PIL import Image as Img_
+ce = pack.nodes.card_edits
+redo_run = tempfile.mkdtemp(prefix="Redo__20261231-000000__abcde1", dir=n._runs_root())
+try:
+    name_ = os.path.basename(redo_run)
+    os.makedirs(os.path.join(redo_run, "cards"))
+    os.makedirs(os.path.join(redo_run, "clips"))
+    grey = lambda v: torch.full((1, 16, 16, 3), v / 255.0)
+    shade = lambda i: Img_.open(n._card_path(redo_run, i)).getpixel((0, 0))[0]
+    deck_words = ["one", "two", "three", "four"]
+    redo_data = {"segments": segs[:3], "card_count": 4, "run_dir": redo_run,
+                 "prompt_list": deck_words}
+    with open(os.path.join(redo_run, "project.json"), "w") as f_:
+        json.dump(redo_data, f_)
+    redo_json, four_ = json.dumps(redo_data), json.dumps(deck_words)
+    cm["StoryboardCardSaver"]().save_card(torch.cat([grey(10 * i) for i in range(4)]), 1,
+                                          redo_json, redo_run)
+    press = lambda card, action, value: n.change_card(name_, card, action, value)
+
+    def deck_nodes(**kw):
+        args = dict(force_rerun=False, model="M", clip="C", vae="V", prompt_list=four_,
+                    storyboard_data=redo_json, width=16, height=16, steps=1, cfg=1.0,
+                    sampler_name="euler", scheduler="simple", seed=0, negative_prompt="",
+                    max_cards=9)
+        made = cm["StoryboardCardsRender"]().render_all(**{**args, **kw})["expand"].values()
+        return [(m["class_type"], m["inputs"]) for m in made]
+    seeds_ = lambda **kw: [i["seed"] for t, i in deck_nodes(**kw) if t == "KSampler"]
+    stop2 = lambda: cm["StoryboardCardReview"]().review_cards(
+        torch.zeros((4, 8, 8, 3)), redo_json, True)["result"]
+
+    press(1, "words", "two, seen from inside")
+    check("card editor: saved words change no picture and no prompt",
+          n.card_state(name_, 1)["words"] == "two, seen from inside" and shade(1) == 10
+          and seeds_() == [0, 1, 2, 3] and [i["text"] for t, i in deck_nodes()
+          if t == "CLIPTextEncode"][1:] == deck_words)
+    press(1, "redo", True)
+    fresh_ = [i for t, i in deck_nodes() if t == "GAPStoreCardTry"]
+    check("card editor: a ticked card gets a new picture with the new words", len(seeds_()) == 5
+          and len(fresh_) == 1 and fresh_[0]["words"] == "two, seen from inside", fresh_)
+    kept_ = cm["GAPStoreCardTry"]().store(grey(200), in_use=grey(10), **{
+        k: v for k, v in fresh_[0].items() if k not in ("image", "in_use")})["result"][0]
+    state_ = n.card_state(name_, 1)
+    check("card editor: the new picture waits, the old one stays in use",
+          (state_["waiting"], state_["chosen"], state_["redo"]) == (2, 1, False)
+          and shade(1) == 10 and abs(float(kept_[0, 0, 0, 0]) * 255 - 10) < 1, state_)
+    check("card editor: STOP 2 holds until one is chosen",
+          stop2()[0] is not None and not torch.is_tensor(stop2()[0]) and "card 2" in stop2()[1])
+    for clip_ in range(3):
+        open(n._clip_path(redo_run, clip_), "w").close()
+    press(1, "keep", 2)
+    changed_ = lambda: [r["changed"] for r in n._board_rows(segs[:3], [], redo_run)]
+    check("card editor: the chosen picture is the card, and STOP 2 opens",
+          shade(1) == 200 and torch.is_tensor(stop2()[0]))
+    check("card editor: clips beside it are marked, no other", changed_() == [[2], [2], []],
+          changed_())
+    check("card editor: the full queue keeps the chosen picture", seeds_() == [0, 2, 3], seeds_())
+    cm["StoryboardCardSaver"]().save_card(torch.cat([grey(10 * i) for i in range(4)]), 1,
+                                          redo_json, redo_run)
+    check("card editor: a queue that began before the choice does not undo it", shade(1) == 200)
+    ce.clips_start(redo_run, {0: (0, 1)})
+    press(1, "keep", 1)
+    check("card editor: going back clears the marks", changed_() == [[], [], []], changed_())
+    ce.clip_saved(redo_run, 0, n._clip_path(redo_run, 0))
+    check("card editor: a card changed while its clip renders marks the clip",
+          changed_() == [[2], [], []], changed_())
+    seeds_(seed=50)
+    check("card editor: a refused deck forgets nothing", n.card_state(name_, 1)["chosen"] == 1)
+    for clip_ in range(3):
+        os.remove(n._clip_path(redo_run, clip_))
+    check("card editor: another seed is a new deck", seeds_(seed=50) == [50, 51, 52, 53]
+          and len(n.card_state(name_, 1)["tries"]) == 3)
+    rewritten = json.dumps(["one", "another two", "three", "four"])
+    press(1, "redo", True)
+    check("card editor: words of a prompt written again are not used", [
+        i["words"] for t, i in deck_nodes(prompt_list=rewritten) if t == "GAPStoreCardTry"]
+        == ["another two"])
+    check("card editor: unknown projects and pictures are refused",
+          "not in a saved project" in raises(n.change_card, "../x", 1, "redo", True)
+          and "no picture 9" in raises(press, 1, "keep", 9))
+finally:
+    shutil.rmtree(redo_run)
+
 for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
     paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"',
                         open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read())
