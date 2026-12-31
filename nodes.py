@@ -62,7 +62,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import h3_prompt, resume_cache
+from . import conflicts, h3_prompt, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -431,7 +431,7 @@ LOOK_WARDROBE = {
 
 def _music_world(music):
     """One sentence of visual atmosphere derived purely from how the song sounds."""
-    if not music:
+    if not music or music.get("no_world"):
         return ""
     world = MUSIC_WORLDS.get(music.get("look", ""), "")
     emo = str(music.get("emotional_tone", "")).replace("_", " ")
@@ -1313,7 +1313,7 @@ def _lyrics_sheet(data):
     return "\n".join(rows)
 
 
-def _timeline_table(data, title, approved, notes, hint_lines):
+def _timeline_table(data, title, approved, notes, hint_lines, checks=()):
     segments = data.get("segments", [])
     total = data.get("total_duration", 0.0)
     status = "APPROVED - running next step" if approved else "NOT APPROVED - workflow paused here"
@@ -1323,6 +1323,8 @@ def _timeline_table(data, title, approved, notes, hint_lines):
         bar,
         f" {title}   [ {status} ]",
         bar,
+        # First, where it is seen without scrolling.
+        *([*checks, "-" * 78] if checks else []),
         f" Song file : {os.path.basename(str(data.get('audio_path', 'n/a')))}",
         f" Duration  : {_fmt_time(total)}  ({total:.2f} s)",
         f" Clips     : {len(segments)}   ->  storyboard cards needed: {len(segments) + 1}",
@@ -2607,6 +2609,84 @@ class AudioLyricsSegmenter(ForceRerunMixin):
         return (json.dumps(storyboard_data, indent=2), len(segments), audio_path)
 
 
+def _nodes_of(workflow, *types):
+    """The inputs of every node of these types in a queued workflow."""
+    return [node.get("inputs") or {} for node in (workflow or {}).values()
+            if isinstance(node, dict) and node.get("class_type") in types]
+
+
+def _builder_boxes(workflow):
+    """What is typed on the prompt builder of the queued workflow, or None without one."""
+    for inputs in _nodes_of(workflow, "StoryboardPromptGenerator"):
+        # A box fed by another node holds a link, whose value is not known yet.
+        return {k: "" if isinstance(v, list) else v for k, v in inputs.items()}
+    return None
+
+
+def _conflict_settings(data, boxes):
+    """Everything conflicts.py compares, from the timeline and the prompt builder's boxes."""
+    segments, music = data.get("segments", []), data.get("music") or {}
+    words = {w for seg in segments if seg.get("lyrics") != INSTRUMENTAL
+             for w in _lyric_words(seg.get("lyrics", ""))} - LYRIC_STOPWORDS
+    preset = data.get("style_preset") or "Auto (match the music)"
+    return {
+        "style_preset": preset,
+        "preset_text": STYLE_PRESETS.get(preset, ""),
+        "style_description": data.get("style_description") or "",
+        "global_prompt": data.get("global_prompt") or "",
+        "prompt_writer": boxes.get("prompt_writer") or PROMPT_WRITERS[0],
+        **{name: boxes.get(name) or default for name, default in zip(
+            conflicts.BUILDER_BOXES, ("", "", SUBJECT_MODES[0], PROMPT_APPROACHES[0], ""))},
+        "lyric_places": [sid.replace("_", " ") for sid, roots, _desc in SCENE_HINTS
+                         if words & set(roots)],
+        "sound_world": MUSIC_WORLDS.get(music.get("look", ""), ""),
+    }
+
+
+def _other_conflicts(data, workflow, builder):
+    """Conflicts between boxes no answer at STOP 1 can settle: which one wins, and what to change."""
+    out = []
+    if (builder and str(builder.get("llm_instructions") or "").strip()
+            and str(builder.get("prompt_writer")).startswith("rule tables")):
+        out.append("llm_instructions is not used: the rule tables write the prompts.\n"
+                   "    To use it, choose an LLM in prompt_writer.")
+    for song in _nodes_of(workflow, "AudioLyricsSegmenter"):
+        path, words = song.get("audio_path"), song.get("custom_lyrics")
+        if isinstance(path, str) and path.strip() and song.get("audio"):
+            out.append("audio_path wins over the connected song.\n"
+                       "    To use the connected one, empty audio_path.")
+        if (isinstance(words, str) and words.strip()
+                and data.get("lyric_source", "custom_lyrics") != "custom_lyrics"):
+            out.append("The lyrics heard in the song win. Your custom_lyrics were only a hint.\n"
+                       "    To use yours, set whisper_mode to 'none'.")
+    for clips in _nodes_of(workflow, "MiniMaxSegmentsRender", "LTXSegmentsRender"):
+        try:
+            total = len(data.get("segments", []))
+            sung = {i for line in str(clips.get("singing_clips") or "").splitlines()
+                    for i in _clip_numbers(line.partition(":")[0], total, "singing_clips")}
+            both = sorted(sung & set(_clip_numbers(str(clips.get("reference_clips") or ""),
+                                                   total, "reference_clips")))
+        except ValueError:      # the render node explains what is wrong with the numbers
+            both = []
+        if both:
+            out.append("In singing_clips and in reference_clips: "
+                       + ", ".join(str(i + 1) for i in both) + ". They will be singing clips.\n"
+                       "    To change that, take them out of singing_clips.")
+        if clips.get("force_rerun") is True and clips.get("resume", True) is True:
+            out.append("RERUN on the clip render node does not redo finished clips, because\n"
+                       "    'skip clips already rendered' wins. To redo them all, switch that off.")
+    for kind, cls, name in (("StoryboardReferencesRender", StoryboardReferencesRender, "references"),
+                            ("StoryboardCardsRender", StoryboardCardsRender, "cards")):
+        usual = cls.INPUT_TYPES()["required"]["negative_prompt"][1]["default"]
+        for render in _nodes_of(workflow, kind):
+            text, cfg = render.get("negative_prompt"), render.get("cfg")
+            if (isinstance(text, str) and text.strip() not in ("", usual)
+                    and isinstance(cfg, (int, float)) and abs(cfg - 1.0) < 1e-6):
+                out.append(f"Your negative_prompt for the {name} is not used: cfg is 1.0, and\n"
+                           "    ComfyUI skips it then. Say what you do want in the prompt boxes.")
+    return out
+
+
 class SongTimelineReview(ForceRerunMixin):
     """
     STEP 1 PAUSE. Shows how the song was mapped to the timeline and holds the workflow
@@ -2644,7 +2724,16 @@ class SongTimelineReview(ForceRerunMixin):
                     "placeholder": "Describe the video in your own words - mood, era, palette, "
                                    "camera, anything. Added to EVERY card prompt on top of the preset.",
                 }),
-            }
+                # New widgets go last: saved workflows store values by position. The page
+                # hides this one and shows a list per conflict instead, see conflicts.js.
+                "conflict_answers": ("STRING", {
+                    "default": "",
+                    "tooltip": "Your answers to the conflicts this stop lists, for example "
+                               "look=stop1. Empty = agree with all of them.",
+                }),
+            },
+            # To compare the boxes of the other nodes.
+            "hidden": {"workflow_prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "INT")
@@ -2656,8 +2745,15 @@ class SongTimelineReview(ForceRerunMixin):
     DESCRIPTION = ("Step 1 checkpoint: review the song-to-timeline mapping, optionally retime "
                    "clips, then approve to let the storyboard step run.")
 
+    @classmethod
+    def IS_CHANGED(cls, approve_timeline=False, force_rerun=False, **kwargs):
+        # The conflicts depend on boxes of other nodes, which ComfyUI does not count as
+        # a change here. So a paused stop always looks again; that takes no time.
+        return "cached" if approve_timeline and not force_rerun else float("nan")
+
     def review_timeline(self, storyboard_data, approve_timeline, segment_durations="",
-                        style_preset="Cinematic film", style_description="", force_rerun=False):
+                        style_preset="Cinematic film", style_description="", force_rerun=False,
+                        conflict_answers="", workflow_prompt=None):
         data = json.loads(storyboard_data)
         # Travels with the timeline into the project file, so every card prompt is
         # built with it without you having to retype it later.
@@ -2686,6 +2782,9 @@ class SongTimelineReview(ForceRerunMixin):
                 _assign_transcript_to_segments(transcript, segments)
                 notes.append(f"lyrics realigned to the new windows from {len(transcript)} timed tokens")
 
+            # The new clips need their own loudness and song section: "follow the song"
+            # framing, the story and the light all read them.
+            _annotate_segments_with_music_structure(segments, data.get("music"), total_duration)
             data["segments"] = segments
             data["card_count"] = len(segments) + 1
             data["retimed"] = True
@@ -2699,6 +2798,16 @@ class SongTimelineReview(ForceRerunMixin):
         # Rides along to StoryboardProjectSave, which writes a rewritable draft run
         # while this is false and a permanent timestamped run once it is true.
         data["approved"] = bool(approve_timeline)
+
+        answers = conflicts.parse_answers(conflict_answers)
+        builder = _builder_boxes(workflow_prompt)
+        found = conflicts.find(_conflict_settings(data, builder), answers) if builder else []
+        # Only answers to a conflict that is there and that differ from what happens anyway.
+        chosen = {c["key"]: c["answer"] for c in found if c["answer"] != c["options"][0]["name"]}
+        if chosen:
+            data["conflict_answers"] = chosen
+        checks = conflicts.report(found, _other_conflicts(data, workflow_prompt, builder))
+        board = (json.dumps(found),)
 
         if approve_timeline:
             hints = [
@@ -2721,7 +2830,8 @@ class SongTimelineReview(ForceRerunMixin):
                 " right, to mark which run you settled on.",
             ]
 
-        table = _timeline_table(data, "STEP 1 - SONG TIMELINE MAPPING", approve_timeline, notes, hints)
+        table = _timeline_table(data, "STEP 1 - SONG TIMELINE MAPPING", approve_timeline, notes,
+                                hints, checks)
         print(f"[SongTimelineReview]\n{table}")
 
         if not approve_timeline:
@@ -2729,12 +2839,12 @@ class SongTimelineReview(ForceRerunMixin):
             # read what was transcribed while the pipeline is still paused.
             # PREVIEW_DATA always flows: you must be able to see the card prompts
             # for the current timeline and style before deciding to approve.
-            return {"ui": {"text": (table,)},
+            return {"ui": {"text": (table,), "gap_conflicts": board},
                     "result": (_block(), json.dumps(data, indent=2), table,
                                _lyrics_sheet(data), _block())}
 
         payload = json.dumps(data, indent=2)
-        return {"ui": {"text": (table,)},
+        return {"ui": {"text": (table,), "gap_conflicts": board},
                 "result": (payload, payload, table, _lyrics_sheet(data), len(segments))}
 
 
@@ -2990,6 +3100,25 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          llm_server=DEFAULT_LLM_SERVER, llm_instructions="",
                          video_model=VIDEO_MODEL_AUTO, workflow_prompt=None):
         data = json.loads(storyboard_data)
+        # Conflicts between these boxes and STOP 1, settled the way the user answered there.
+        # Without an answer nothing changes, so prompts that were saved before still count.
+        answers = data.pop("conflict_answers", None)
+        if answers:
+            settled = conflicts.settle(_conflict_settings(data, dict(
+                prompt_writer=prompt_writer, subject=subject, setting=setting,
+                subject_mode=subject_mode, prompt_approach=prompt_approach,
+                global_prompt_override=global_prompt_override)), answers)
+            subject, setting, subject_mode, prompt_approach, global_prompt_override = (
+                settled[name] for name in conflicts.BUILDER_BOXES)
+            data.update({k: settled[k] for k in ("style_preset", "style_description",
+                                                 "global_prompt")})
+            if settled.get("only_setting"):
+                data["only_setting"] = True
+            if settled.get("no_sound_world") and data.get("music"):
+                data["music"]["no_world"] = True
+            storyboard_data = json.dumps(data)
+            _safe_print("[StoryboardPromptGenerator] Conflicts settled as answered at STOP 1: "
+                        + ", ".join(f"{k}={v}" for k, v in answers.items()))
         for_h3 = _writes_for_h3(video_model, workflow_prompt)
         vary_shots = _framing_mode(vary_shots)
         follow_song = vary_shots == "song"
@@ -3158,7 +3287,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             if solo:
                 story = _compose_solo_story(segments, music, subject, setting, rng)
             else:
-                story = _compose_story(segments, theme, music, subject, setting, rng)
+                story = _compose_story(segments, theme, music, subject, setting, rng,
+                                       only_setting=bool(data.get("only_setting")))
             if story:
                 for seg, beat in zip(segments, story["beats"]):
                     seg["_story"] = beat
@@ -3601,7 +3731,7 @@ _LIGHT_ARCS = {
 }
 
 
-def _compose_story(segments, theme, music, subject, setting, rng):
+def _compose_story(segments, theme, music, subject, setting, rng, only_setting=False):
     """One reading of the song as a story: a journey through locations with a
     light arc and a progressing action per segment. Returns
     {"logline", "locations": [(id, name, desc)], "beats": [per-segment dict]}."""
@@ -3611,7 +3741,7 @@ def _compose_story(segments, theme, music, subject, setting, rng):
 
     # --- the places the story travels through -----------------------------
     hits = {}
-    for seg in segments:
+    for seg in segments if not only_setting else ():
         text = seg.get("lyrics", "")
         if text == INSTRUMENTAL:
             continue
@@ -6292,7 +6422,8 @@ class SegmentTable(ForceRerunMixin):
                 "fps": ("INT", {"default": 24, "min": 1, "max": 120,
                                 "tooltip": "Only used to show the frame count each "
                                            "clip will render to."}),
-            }
+            },
+            "hidden": {"workflow_prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", "INT", "INT")
@@ -6310,9 +6441,10 @@ class SegmentTable(ForceRerunMixin):
         return float("nan")
 
     def build_table(self, storyboard_data, run_dir, force_rerun=False,
-                    animation_prompts="", fps=24):
+                    animation_prompts="", fps=24, workflow_prompt=None):
         data = json.loads(storyboard_data)
         segments = data.get("segments", [])
+        for_h3 = _writes_for_h3(VIDEO_MODEL_AUTO, workflow_prompt)
         deck = data.get("card_count", len(segments) + 1)
         try:
             prompts = json.loads(animation_prompts) if animation_prompts else []
@@ -6322,7 +6454,8 @@ class SegmentTable(ForceRerunMixin):
             prompts = data.get("animation_prompts") or []
 
         rows = _board_rows(segments, prompts, run_dir, fps=fps, deck=deck,
-                           budget=VIDEO_PROMPT_BUDGETS.get("LTX 2.5"))
+                           budget=None if for_h3 else VIDEO_PROMPT_BUDGETS.get("LTX 2.5"),
+                           frames_fn=_minimax_frames if for_h3 else None)
         rendered = sum(1 for r in rows if r["status"] == "done")
 
         bar = "=" * 78

@@ -329,6 +329,15 @@ override the model's own ideas. Changing any of them writes a new set of prompts
 them all empty keeps the set you have. If the current project already has clips, set
 `project` on the save node to `<< new project >>` first.
 
+**Settings that contradict each other.** STOP 1 compares what you typed there with the boxes of
+the prompt builder, the song node and the render nodes. After a queue the node shows each
+conflict, says which setting wins, and gets a list for it. The first answer, *agree*, is what happens
+if you do nothing. Pick an *instead* answer to let the other setting win, or to use both, and
+queue again while paused to read the new prompts. For conflicts outside the prompts, such as
+`audio_path` against the connected song, the text names the box to change.
+It compares boxes, not meaning: for a preset plus your own description it says that both are
+used, and you judge whether they fit.
+
 **Camera framing.** `vary_shots` has three choices. Changing it writes a new set of prompts.
 
 | `vary_shots` | What the cards do |
