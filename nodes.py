@@ -115,16 +115,19 @@ PROMPT_APPROACHES = [
     "Creative (artistic music video - mood, symbolism, ideas leak between verses)",
     "Lyrics-focused (closely follow what is being sung)",
     "Abstract (non-literal - pure mood, colour and motion)",
-    "Solo performance (the singer on one stage, identical outfit & haircut)",
+    "Stage performance (a singer on one stage, alone or with a band or an audience)",
 ]
 
-# What "Solo performance" was called before. Saved workflows still hold it, and the
-# prompts of finished projects are saved under it, so it is accepted as it is.
-_OLD_SOLO_APPROACH = "Concert (performance video - the singer live on one stage, identical outfit & haircut)"
+# What "Stage performance" was called before. Saved workflows still hold these, and the
+# prompts of finished projects are saved under them, so they are accepted as they are.
+_OLD_STAGE_APPROACHES = (
+    "Solo performance (the singer on one stage, identical outfit & haircut)",
+    "Concert (performance video - the singer live on one stage, identical outfit & haircut)",
+)
 
 
-def _is_solo(approach):
-    return str(approach).startswith(("Solo performance", "Concert"))
+def _is_stage(approach):
+    return str(approach).startswith(("Stage performance", "Solo performance", "Concert"))
 
 
 SUBJECT_MODES = [
@@ -2976,7 +2979,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 "subject_mode": (SUBJECT_MODES, {
                     "default": SUBJECT_MODES[0],
                     "tooltip": "Select who or what appears in the video: Auto (smart detection), "
-                               "Singer/Performer, Single Person, Band/Group, Crowd, or No People (pure scenery)."
+                               "Singer/Performer, Single Person, Band/Group, Crowd, or No People (pure scenery). "
+                               "With Stage performance there is always a singer: Band puts "
+                               "musicians behind them, Crowd an audience in front."
                 }),
                 "subject": ("STRING", {"multiline": True, "default": "",
                                        "placeholder": "Leave EMPTY to derive the character from the "
@@ -3002,9 +3007,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "tooltip": "Literal follows each lyric line. Creative reads the whole "
                                "song first - dominant mood, recurring imagery - and lets "
                                "details leak between verses. Abstract paints the mood "
-                               "instead of the words. Solo performance keeps the singer on "
-                               "one stage; an audience appears only if you ask for one in "
-                               "your own text.",
+                               "instead of the words. Stage performance keeps a singer on "
+                               "one stage; subject_mode adds a band or an audience.",
                 }),
                 "global_prompt_override": ("STRING", {
                     "multiline": True,
@@ -3092,8 +3096,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
     @classmethod
     def VALIDATE_INPUTS(cls, vary_shots=None, prompt_approach=None):
         # Naming an input here replaces ComfyUI's own list check, which would
-        # refuse what older workflows hold: True / False, and the old approach name.
-        if prompt_approach not in (None, _OLD_SOLO_APPROACH, *PROMPT_APPROACHES):
+        # refuse what older workflows hold: True / False, and the old approach names.
+        if prompt_approach not in (None, *_OLD_STAGE_APPROACHES, *PROMPT_APPROACHES):
             return f"prompt_approach: {prompt_approach!r} is not one of {PROMPT_APPROACHES}"
         if vary_shots is None or isinstance(vary_shots, bool) or vary_shots in FRAMING_CHOICES:
             return True
@@ -3135,12 +3139,14 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
         direction = ""
-        solo = _is_solo(prompt_approach)
-        # Read before the writer fills in subject and setting: only the user's own
-        # words can ask for an audience. An override replaces STOP 1's description.
-        wants_crowd = solo and _asks_for_crowd(
+        on_stage = _is_stage(prompt_approach)
+        # There is always a singer; subject_mode decides who joins them. The user's own
+        # words can ask for an audience too, so they are read here, before the writer
+        # fills in subject and setting. An override replaces STOP 1's description.
+        with_band = on_stage and subject_mode.startswith("Band")
+        with_crowd = on_stage and (subject_mode.startswith("Crowd") or _asks_for_crowd(
             subject, setting, visual_style, motion_style, llm_instructions,
-            (global_prompt_override or "").strip() or data.get("style_description"))
+            (global_prompt_override or "").strip() or data.get("style_description")))
         if use_llm:
             from .llm_writer import build_direction, _wants_no_people
             # 'Auto' at STOP 1 means the sound decides the look, and the model is
@@ -3148,14 +3154,18 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             chosen_style = (data.get("style_description")
                             if str(data.get("style_preset", "Auto")).startswith("Auto")
                             else data.get("global_prompt"))
-            # A solo performance is a singer on a stage, whatever subject_mode says.
-            llm_subject_mode = SUBJECT_MODES[0] if solo else subject_mode
-            direction = build_direction(
-                subject=subject, setting=setting,
-                style=(global_prompt_override or "").strip() or chosen_style,
-                visual_style=visual_style, motion_style=motion_style,
-                subject_mode=llm_subject_mode, vary_shots=vary_shots,
-                instructions=llm_instructions)
+            # On a stage subject_mode names the company of the singer, not the subject.
+            llm_subject_mode = SUBJECT_MODES[0] if on_stage else subject_mode
+
+            def direct(**company):
+                return build_direction(
+                    subject=subject, setting=setting,
+                    style=(global_prompt_override or "").strip() or chosen_style,
+                    visual_style=visual_style, motion_style=motion_style,
+                    subject_mode=llm_subject_mode, vary_shots=vary_shots,
+                    instructions=llm_instructions, **company)
+
+            direction = direct(band=with_band, audience=with_crowd)
 
             # Approving the timeline does not change it, so 'approved' stays out of
             # the key: the prompts read while paused are the ones that get rendered.
@@ -3173,6 +3183,19 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     **({"direction": direction} if direction else {}))
 
             cache_key = prompts_key()
+            if prompt_approach in _OLD_STAGE_APPROACHES and not force_rerun:
+                # Under the old names subject_mode did nothing here. A project that was
+                # started that way keeps the prompts its cards were rendered from.
+                new_direction, direction = direction, direct()
+                old_key = prompts_key()
+                if old_key != cache_key and not resume_cache.load_json(cache_key) \
+                        and resume_cache.load_json(old_key):
+                    cache_key = old_key
+                    _safe_print("[StoryboardPromptGenerator] This project's prompts were written "
+                                "before subject_mode could add a band or an audience. Choose "
+                                f"'{PROMPT_APPROACHES[3]}' for new ones.")
+                else:
+                    direction = new_direction
 
             def for_video_model(result, h3_motions=None):
                 """The saved set holds plain motion prompts. H3's are kept beside it,
@@ -3262,8 +3285,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 card_prompts = animation_prompts = references = ref_assignment = None
 
         if card_prompts is None:
-            # A solo performance IS a singer on a stage - the approach decides both.
-            if solo:
+            # A stage performance IS a singer on a stage - the approach decides both.
+            if on_stage:
                 subject_mode = "Singer / Performer"
 
             # WHO and WHERE come from the song itself and subject_mode unless typed.
@@ -3272,10 +3295,10 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             if not (subject or "").strip():
                 subject = derived_subject
                 subject_source = f"derived ({subject_mode})"
-                if solo:
+                if on_stage:
                     subject += ", with a signature haircut and one stage outfit"
             if not (setting or "").strip():
-                if solo:
+                if on_stage:
                     setting = _solo_stage(music)
                     setting_source = "stage (from music look)"
                 else:
@@ -3292,8 +3315,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             # The whole deck paints inside ONE art movement, picked by the
             # sound (and reshuffled by llm_seed like the story is).
             theme["art_movement"] = _choose_art_movement(music, rng)
-            if solo:
-                story = _compose_solo_story(segments, music, subject, setting, rng)
+            if on_stage:
+                story = _compose_stage_story(segments, music, subject, setting, rng,
+                                             band=with_band, audience=with_crowd)
             else:
                 story = _compose_story(segments, theme, music, subject, setting, rng,
                                        only_setting=bool(data.get("only_setting")))
@@ -3342,7 +3366,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                          music=music, subject_mode=subject_mode)
                 )
 
-        if wants_crowd:
+        if with_crowd:
             by_llm = writer_used != "rule tables"
             references = _with_crowd(references, setting, global_prompt, by_llm)
         reference_plan = {"references": references, "assignment": ref_assignment}
@@ -3817,10 +3841,10 @@ def _compose_story(segments, theme, music, subject, setting, rng, only_setting=F
 
 
 # --------------------------------------------------------------------------
-# Solo performance approach. A performance video is a story that never leaves the
+# Stage performance approach. A performance video is a story that never leaves the
 # stage: the singer, their outfit and haircut stay identical in every card,
-# and only the lighting and framing travel with the song. Nothing here may mention
-# an audience: that is the user's to ask for, in their own text.
+# and only the lighting and framing travel with the song. The SOLO tables may not
+# mention anyone else: the band and the audience below join only when asked for.
 
 # The stage the song sounds like it belongs on, per music look.
 SOLO_STAGES = {
@@ -3906,12 +3930,48 @@ _SOLO_LIGHT_ARC = [
 ]
 
 
+# The audience each of those stages has, when there is one.
+_STAGE_AUDIENCES = {
+    "dark_electronic": "a silhouetted crowd under artificial glow",
+    "driving_rock": "a roaring crowd pressed to the barrier",
+    "upbeat_pop": "a cheering crowd on both sides of the runway",
+    "romantic_ballad": "a soft sea of lights held up by the audience in the dark",
+    "melancholic": "a quiet audience half-lost in the shadows",
+    "acoustic_intimate": "the audience close enough to touch",
+    "ambient_dreamy": "the crowd a soft silhouetted sea",
+    "cinematic_neutral": "a wide silhouetted audience beyond the stage edge",
+    "orchestral_classical": "a seated audience in the warm half-dark",
+    "roots_americana": "a field of swaying crowd beyond",
+}
+
+# What the singer can do as well, once there is someone to do it for.
+_AUDIENCE_ACTIONS = {
+    "opening": ["walking out onto the stage as the crowd rises to meet them"],
+    "journey": ["carrying the verse along the stage, making eye contact with the crowd",
+                "reaching down to the hands along the front row between two lines"],
+    "rising": ["stepping up onto the monitor wedge, urging the crowd to rise",
+               "leaning into the crowd as the lights accelerate behind them"],
+    "peak": ["belting the hook at the stage edge, the whole crowd singing it back",
+             "holding the microphone out over a sea of raised hands"],
+    "turn": ["turning away from the crowd for one private line, silhouetted"],
+    "resolution": ["lowering the microphone and taking in the crowd as the song ends"],
+}
+
+# The band per view of the stage. Never close and never one musician alone: a video
+# model cannot hear the song, so sticks and strumming hands would miss the beat.
+_BAND_VIEWS = {
+    "stage_wide": "a small band playing well behind the singer, small in the frame",
+    "stage_front": "the band a soft out-of-focus blur far behind the singer",
+    "stage_side": "the band in silhouette beyond the singer",
+}
+
+
 def _solo_stage(music):
     return SOLO_STAGES.get((music or {}).get("look", ""),
                               SOLO_STAGES["cinematic_neutral"])
 
 
-def _compose_solo_story(segments, music, subject, setting, rng):
+def _compose_stage_story(segments, music, subject, setting, rng, band=False, audience=False):
     """The performance as a story: three views of ONE stage, performance actions
     per section, and the light rig as the arc. Same shape as _compose_story
     so references, cards and motion prompts need no special casing."""
@@ -3929,25 +3989,46 @@ def _compose_solo_story(segments, music, subject, setting, rng):
          f"{base}, seen from the wings through cross-light and haze"),
     ]
 
+    # The cards show who is there. The reference pictures of the places stay empty, so
+    # that the stage itself is what they pin down.
+    views = {loc_id: desc for loc_id, _name, desc in locations}
+    light_arc = _SOLO_LIGHT_ARC
+    if audience:
+        crowd = _STAGE_AUDIENCES.get((music or {}).get("look", ""),
+                                     _STAGE_AUDIENCES["cinematic_neutral"])
+        views = {
+            "stage_wide": f"{base}, seen wide from within the audience over heads and raised "
+                          f"hands, {crowd}",
+            "stage_front": f"{base}, tight at the front microphone, the crowd behind the lens",
+            "stage_side": f"{base}, seen from the wings through cross-light and haze, {crowd}",
+        }
+        light_arc = [step.replace("sweeping the stage", "sweeping the crowd")
+                     for step in light_arc]
+    if band:
+        views = {loc_id: f"{desc}, {_BAND_VIEWS[loc_id]}" for loc_id, desc in views.items()}
+
     beats, last_action = [], None
     for i, seg in enumerate(segments):
         pos = i / max(1, n - 1)
         stage = _STORY_STAGES.get(seg.get("section_type", "verse"), "journey")
         loc = locations[1] if stage in ("peak", "rising") else locations[i % len(locations)]
-        pool = [a for a in _SOLO_ACTIONS[stage] if a != last_action] or _SOLO_ACTIONS[stage]
+        actions = _SOLO_ACTIONS[stage] + (_AUDIENCE_ACTIONS[stage] if audience else [])
+        pool = [a for a in actions if a != last_action] or actions
         action = rng.choice(pool)
         last_action = action
         beats.append({
             "stage": stage,
-            "location_id": loc[0], "location_name": loc[1], "location_desc": loc[2],
+            "location_id": loc[0], "location_name": loc[1],
+            "location_desc": views[loc[0]],
             "action": action,
-            "light": _SOLO_LIGHT_ARC[min(int(pos * len(_SOLO_LIGHT_ARC) * 0.999),
-                                            len(_SOLO_LIGHT_ARC) - 1)],
+            "light": light_arc[min(int(pos * len(light_arc) * 0.999), len(light_arc) - 1)],
             "motif": "",
         })
 
+    company = " and ".join(filter(None, (band and "with a band behind them",
+                                         audience and "in front of an audience")))
     logline = (f"{(subject or 'the singer').strip().rstrip('.')} performs the whole song "
-               f"on one stage - same face, same haircut, same outfit in every shot; "
+               f"on one stage{' ' + company if company else ''} - same face, same haircut, same outfit in every shot; "
                f"only the light and the framing travel with the song.")
     return {"logline": logline, "locations": locations, "beats": beats}
 
@@ -4182,9 +4263,9 @@ def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
     """One segment's video prompt: camera move, physical movement, light, pacing."""
     theme = theme or {"mood": "", "imagery": [], "keywords": []}
     abstract = approach.startswith("Abstract")
-    # Solo performance rides the creative rails: its story beats already carry the
+    # Stage performance rides the creative rails: its story beats already carry the
     # stage, the performance action and the rig light for every segment.
-    creative = approach.startswith("Creative") or _is_solo(approach)
+    creative = approach.startswith("Creative") or _is_stage(approach)
     recipe = _shot_recipe_smart(idx, music=music)
     shot_a = shot or recipe["shot"]
     shot_b = next_shot or _shot_recipe_smart(idx + 1, music=music)["shot"]
@@ -4739,9 +4820,9 @@ def _build_card_prompt(index, card_count, seg, visual_style, model_tokens, is_fi
     lyric = seg["lyrics"]
     theme = theme or {"mood": "", "imagery": [], "keywords": []}
     abstract = approach.startswith("Abstract")
-    # Solo performance rides the creative rails: its story beats already carry the
+    # Stage performance rides the creative rails: its story beats already carry the
     # stage, the performance action and the rig light for every segment.
-    creative = approach.startswith("Creative") or _is_solo(approach)
+    creative = approach.startswith("Creative") or _is_stage(approach)
     is_no_people = (subject == "no_people" or subject_mode == "No People (Scenery & Objects only)")
     subject_desc = "scenery and environment" if is_no_people else ((subject or "").strip() or "a lead figure")
     setting = (setting or "").strip()
@@ -5316,9 +5397,8 @@ def _asks_for_crowd(*texts):
 
 def _with_crowd(references, setting, global_prompt="", by_llm=False):
     """
-    A solo performance's references, plus its stage with the audience in front, for a user
-    who asked for one. No card is built
-    on it: it is there to be chosen for singing and reference clips. It comes last, so
+    A stage performance's references, plus its stage with the audience in front, for a user
+    who asked for one. No card is built on it: it is there to be chosen for singing and reference clips. It comes last, so
     the other references keep their seeds and their saved renders.
     """
     stage = next((r["prompt"] for r in references if r["kind"] == "scene"), "") if by_llm else ""

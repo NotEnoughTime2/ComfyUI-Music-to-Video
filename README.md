@@ -428,6 +428,16 @@ instead of falling back to the rule tables.
 | **Crowd / Atmospheric People** | Focuses on atmospheric crowds, dancers, or partygoers reacting to the music beat. |
 | **No People (Pure Scenery)** | Eliminates human subjects &mdash; prompts focus on architecture, nature, environmental motion physics, and prop objects. **Character turnaround sheets are omitted**. |
 
+With the **Stage performance** approach there is always one singer, and `subject_mode` decides who
+joins them:
+
+| Mode | On the stage |
+| :--- | :--- |
+| **Auto**, **Singer**, **Single Person** | The singer alone. |
+| **Band** | The singer with a band behind them, kept wide or out of focus: H3 and LTX do not hear the song, so close views of drumming or strumming miss the beat. |
+| **Crowd** | The singer with an audience, seen from within the crowd too. The reference sheet gets pictures of the stage with its crowd. |
+| **No People** | Still the singer. STOP 1 lists it as a conflict. |
+
 Its `subject` / `setting` / `visual_style` / `motion_style` fields are
 **optional overrides that ship empty** &mdash; left alone, the song decides.
 
@@ -438,7 +448,7 @@ Its `subject` / `setting` / `visual_style` / `motion_style` fields are
 | **Creative** *(default)* | Reads the whole song first &mdash; dominant mood, recurring imagery &mdash; then each clip mixes its own imagery with an idea borrowed from another verse, plus a cinematic idea (colour shifts, particles, surreal touches, travelling light). Feels like a music video. |
 | **Lyrics-focused** | Closely follows what is sung in that clip: its actions, objects, emotions, places. |
 | **Abstract** | A real abstract PAINTING, not a blur: the music chooses one art movement &mdash; analytic cubism (Picasso, Braque) for fractured driving rhythm, Kandinsky for kinetic brightness, Rothko colour-fields for slow ache, Pollock action painting for aggression, Mir&oacute; for pop, Malevich suprematism, Klee, Frankenthaler &mdash; and the whole deck stays inside that movement, each card a different composition within it. Loud clips render dense and saturated, quiet ones sparse. Change `llm_seed` to get a different movement from the same look's candidates. No people, no places, no photographic realism. |
-| **Solo performance** | The singer performs the whole song on one stage: same face, haircut and outfit in every card, while the light and the framing follow the song. An audience appears only when your own text asks for one, for example `fans at the barrier` in `setting`. Called *Concert* before; workflows saved with that name still run and keep their saved prompts. |
+| **Stage performance** | The singer performs the whole song on one stage: same face, haircut and outfit in every card, while the light and the framing follow the song. `subject_mode` adds a band or an audience; your own text can ask for an audience too, for example `fans at the barrier` in `setting`. Called *Concert* and *Solo performance* before; workflows saved with those names still run and keep their saved prompts. |
 
 Camera movement, dynamic lighting, and song structure dynamics are driven by **adaptive NLP & parametric audio signal analysis**:
 - **Adaptive NLP Lyric Analysis**: Dynamically extracts action verbs, visual nouns, sensory descriptors, and emotional tone for ANY lyric line without relying on rigid static word tables.
@@ -556,8 +566,8 @@ of its own, and describe the shot yourself after a `|` if you like:
   `reference_pictures`, for example `1, 5, 13`. They go to H3 with the start frame, which keeps the
   singer, the stage and objects such as the microphone the same. They count from 1, left to right,
   and the **SAVE the reference sheet** node lists them. Eight is the most.
-  - With the **Solo performance** approach the sheet holds the singer and the empty stage. If your own
-    text asks for an audience, it also holds the stage with its crowd. No card is built on the crowd
+  - With the **Stage performance** approach the sheet holds the singer and the empty stage. If
+    `subject_mode` or your own text asks for an audience, it also holds the stage with its crowd. No card is built on the crowd
     pictures; they are there for you to choose here.
   - All places you choose are described to H3 as one place, seen from different positions. In a song
     with several places, give clips their own pictures on a line of their own: `7-9: 2, 6`.
