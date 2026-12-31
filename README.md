@@ -52,6 +52,8 @@ adapted to run on AMD GPUs with ROCm.
   the reference sheet, so the singer and the stage stay the same.
 - **[Prompts from a model server](#model-server):** a larger LLM running in Unsloth Studio
   or Ollama can write the prompts. Pick it with the **choose model** button.
+- **[Audio models in ComfyUI's folders](#where-the-audio-models-live):** Whisper, the genre model
+  and the vocal separator are looked for in ComfyUI's `models` folder first.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
 - **[MiniMax's prompt format for H3](#prompts-for-minimax-h3):** motion prompts for MiniMax H3
   follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
@@ -210,6 +212,25 @@ This also works after a restart and with ComfyUI's `--cache-none`. Two things to
   prompts under a new `llm_seed`, on every queue while STOP 1 is paused. It has no effect once
   you approve, so what you read is what renders.
 - **RERUN this step** on a node ignores its saved result. Deleting the folder resets everything.
+
+### Where the audio models live
+
+Each model is looked for in ComfyUI's `models` folder, then in the Hugging Face cache, and
+downloaded into the `models` folder only when neither has it. The log names the folder used.
+A copy found on disk is loaded without going online.
+
+| Model | Folder |
+| :--- | :--- |
+| Whisper for `faster-whisper` | `models/stt/whisper/faster-whisper-large-v3/` (`model.bin`, `config.json`, `tokenizer.json`, `vocabulary.json`) |
+| Whisper for `openai-whisper` | `models/stt/whisper/large-v3.pt` |
+| Whisper for transformers | `models/stt/whisper/whisper-large-v3/` |
+| Genre model | `models/audio_classification/music_genres_classification/` |
+| Vocal separator | `models/demucs/HTDemucs/` |
+
+The three Whisper formats are not interchangeable. If the folder only has the wrong one for the
+installed backend, the log says so before downloading. To keep these models elsewhere, add
+`stt`, `audio_classification` or `demucs` to ComfyUI's `extra_model_paths.yaml`. `stt` is the
+folder that contains `whisper`.
 
 ### Requirements
 
@@ -695,6 +716,7 @@ ComfyUI-Music-to-Video/
 ├── llm_writer.py               optional local-LLM prompt writer (see prompt_writer)
 ├── requirements.txt            Python dependencies
 ├── pyproject.toml              ComfyUI Registry / Manager metadata
+├── model_files.py              finds or downloads Whisper, the genre model and demucs
 ├── resume_cache.py            On-disk results, so a re-queue continues
 ├── requirements-cuda.txt      NVIDIA-only packages
 ├── install.bat                 Windows installer (portable-ComfyUI aware)

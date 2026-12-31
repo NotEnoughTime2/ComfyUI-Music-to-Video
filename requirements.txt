@@ -40,7 +40,7 @@ faster-whisper
 # --- vocal separation before transcription (optional, recommended) ---
 # When demucs is installed, the vocal stem is isolated first and Whisper
 # transcribes only the voice - dramatically fewer mishears on full mixes.
-# The htdemucs checkpoint (~300MB) auto-downloads on first use.
+# The htdemucs checkpoint (~300MB) downloads to models/demucs on first use.
 demucs
 soundfile
 
@@ -49,4 +49,4 @@ soundfile
 # (country, rock, classical, hiphop...) and that label picks the visual look;
 # without it the look falls back to tempo/key/timbre heuristics.
 # Needs only transformers (ships with ComfyUI); the ~350MB checkpoint
-# 'dima806/music_genres_classification' auto-downloads to the HF cache.
+# 'dima806/music_genres_classification' downloads to models/audio_classification.

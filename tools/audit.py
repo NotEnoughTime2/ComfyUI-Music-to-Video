@@ -1024,6 +1024,73 @@ for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
     check("page script finds ComfyUI: " + js_, paths_ and all(
         p.startswith("../../../scripts/") for p in paths_), paths_)
 
+# ---- audio models: ComfyUI's folders, then the HF cache, then a download ----
+import huggingface_hub
+mf = pack.nodes.model_files
+CT2 = ["model.bin", "config.json", "tokenizer.json", "vocabulary.json"]
+
+
+def put_(folder, names):
+    os.makedirs(folder, exist_ok=True)
+    for name_ in names:
+        with open(os.path.join(folder, name_), "w") as f_:
+            f_.write("x")
+    return folder
+
+
+class fake_models:
+    """Points model_files at an empty models folder and cache, and records downloads."""
+
+    def __enter__(self):
+        self.dir = tempfile.mkdtemp(prefix="audit_models_")
+        self.said, self.downloads = [], []
+        self.stt = os.path.join(self.dir, "stt", "whisper")
+        self.cached = None
+        self.old = (mf._roots, huggingface_hub.snapshot_download,
+                    huggingface_hub.try_to_load_from_cache)
+        mf._roots = lambda kind, sub="": [os.path.join(self.dir, kind, sub) if sub
+                                          else os.path.join(self.dir, kind)]
+        huggingface_hub.try_to_load_from_cache = lambda repo, name: (
+            os.path.join(self.cached, name) if self.cached else None)
+
+        def download(repo, local_dir, allow_patterns):
+            self.downloads.append(repo)
+            put_(local_dir, CT2)
+        huggingface_hub.snapshot_download = download
+        return self
+
+    def __exit__(self, *_):
+        (mf._roots, huggingface_hub.snapshot_download,
+         huggingface_hub.try_to_load_from_cache) = self.old
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+with fake_models() as fm:
+    got = mf.faster_whisper("large-v3", fm.said.append)
+    check("a missing Whisper is downloaded into models/stt/whisper",
+          got == os.path.join(fm.stt, "faster-whisper-large-v3") and len(fm.downloads) == 1, got)
+    check("a downloaded Whisper is found the next time",
+          mf.faster_whisper("large-v3", fm.said.append) == got and len(fm.downloads) == 1)
+with fake_models() as fm:
+    fm.cached = put_(os.path.join(fm.dir, "cache"), CT2)
+    check("a Whisper in the HF cache is used, not downloaded",
+          mf.faster_whisper("large-v3", fm.said.append) == fm.cached and not fm.downloads)
+    own_ = put_(os.path.join(fm.stt, "large-v3"), CT2)
+    check("ComfyUI's Whisper wins over the HF cache",
+          mf.faster_whisper("large-v3", fm.said.append) == own_ and not fm.downloads)
+with fake_models() as fm:
+    fm.cached = put_(os.path.join(fm.dir, "cache"), CT2[1:])
+    mf.faster_whisper("large-v3", fm.said.append)
+    check("a half-downloaded cache copy is not used", len(fm.downloads) == 1)
+with fake_models() as fm:
+    put_(fm.stt, ["base.pt"])
+    mf.faster_whisper("large-v3", fm.said.append)
+    check("another size of Whisper is not called a wrong format",
+          not any("cannot use" in t for t in fm.said), fm.said)
+    mf.faster_whisper("base", fm.said.append)
+    check("a Whisper in another format is named",
+          any("cannot use" in t and "base.pt" in t for t in fm.said), fm.said)
+
 # ---- report ----------------------------------------------------------------
 print("")
 print("=" * 70)
