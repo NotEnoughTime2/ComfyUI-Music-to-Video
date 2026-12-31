@@ -655,7 +655,7 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 
 | Node | What it does |
 | :--- | :--- |
-| **`MusicVideoStatus`** | Live dashboard: which step you're stopped on, progress for cards and clips, and the exact next action. Never cached. |
+| **`MusicVideoStatus`** | Live dashboard: which step you're stopped on, progress for cards and clips, and the exact next action. Follows the project chosen on "Save the run", also without queueing. |
 | **`AudioLyricsSegmenter`** | Song &rarr; duration, tempo/key/energy, beat grid, timed lyrics, beat-snapped clips, card count. |
 | ⏸ **`SongTimelineReview`** | **Stop 1.** Timeline table, retiming, style preset + description. |
 | **`StoryboardPromptGenerator`** | Every card prompt, every motion prompt, the reference plan, the review sheet. |
@@ -670,7 +670,7 @@ All nodes live under **`Geekatplay/VideoClipMaker`**, numbered in pipeline order
 | **`StageMemoryCleaner`** | Unloads models from VRAM between stages. |
 | **`LTXSegmentsRender`** | Renders LTX 2.5 clips in resumable batches and reports the live feed. |
 | **`MiniMaxSegmentsRender`** | Renders MiniMax H3 clips with the same batching and resume behavior. Can render chosen clips as singing or reference clips. |
-| **`SegmentTable`** | Every clip in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. |
+| **`SegmentTable`** | Every clip in one table on the canvas: its first and last card as images, the motion prompt, and the finished clip playable in the same row. Queue it any time &mdash; it only reads the run folder. Cards and clips appear as they are rendered, and the table fills by itself when a project is opened. |
 | **`SegmentVideoSaver`** | Writes each clip to `<run>/clips/` under its number, plus the handoff frame the next clip starts from. |
 | **`VideoSegmentStitcher`** | Joins the clips, slices the song per clip, muxes the final cut. |
 | **`KeyframePairBatcher`** | *Utility.* Manual per-clip mode. |

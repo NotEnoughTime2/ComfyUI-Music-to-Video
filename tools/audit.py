@@ -1039,6 +1039,44 @@ try:
           len(n.saved_clip_table(os.path.basename(saved_), True)["rows"]) == 3)
     check("no table for an unknown project or a path",
           n.saved_clip_table("nope") is None and n.saved_clip_table("../" + os.path.basename(root)) is None)
+
+    all_in_one_ = ["SongTimelineReview", "StoryboardProjectSave", "StoryboardCardsRender",
+                   "StoryboardCardReview", "MiniMaxSegmentsRender", "VideoSegmentStitcher"]
+
+    def status_(project=os.path.basename(saved_), nodes=all_in_one_, **kw):
+        return n.saved_status(project, nodes, "final.mp4", **kw)
+
+    def touch_(name, when=None):
+        path = os.path.join(saved_, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "w").close()
+        if when:
+            os.utime(path, (when, when))
+
+    check("status: a new project starts at step 1", "--> STEP 1" in status_(""))
+    check("status: missing cards", "--> STEP 2" in status_() and "0/4" in status_())
+    check("status: says that STOP 1 is still paused",
+          "STOP 1" in status_(stop1=False) and "on STOP 1 to APPROVED" not in status_(stop1=True))
+    for i_ in range(4):
+        touch_(f"cards/card_{i_ + 1:04d}.png")
+    check("status: missing clips", "--> STEP 3" in status_() and "0/3" in status_())
+    check("status: Part 2 sends you to Part 3 for the clips",
+          "Part 3" in status_(nodes=["StoryboardProjectLoad", "StoryboardCardsRender"]))
+    touch_("clips/clip_001.mp4", 1000)
+    touch_("final.mp4", 2000)
+    check("status: counts the project's own clips, and a video of some clips is not final",
+          "--> STEP 3" in status_() and "1/3" in status_() and "only a part" in status_())
+    touch_("clips/clip_002.mp4", 3000)
+    touch_("clips/clip_003.mp4", 3000)
+    check("status: all clips there, join again", "--> STEP 4" in status_())
+    touch_("final.mp4", 4000)
+    check("status: done", "DONE" in status_() and "final.mp4" in status_())
+    check("status: the node says the same as the page", cm["MusicVideoStatus"]().report(
+        "video", "LTX", "other.mp4", json.dumps(song), saved_, {str(i): {
+            "class_type": t, "inputs": {"output_filename": "final.mp4"}} for i, t in enumerate(all_in_one_)}
+    )["result"][0] == status_())
+    check("status: a path as file name stays in the project",
+          saved_ in n.saved_status(os.path.basename(saved_), all_in_one_, "../../final.mp4"))
 finally:
     shutil.rmtree(saved_)
 

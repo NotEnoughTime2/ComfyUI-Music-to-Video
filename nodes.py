@@ -21,6 +21,7 @@ import random
 import zlib
 import json
 import subprocess
+import textwrap
 import shutil
 import gc
 import torch
@@ -1944,24 +1945,146 @@ class StoryboardProjectLoad:
                            _lyrics_sheet(data), len(segments))}
 
 
+def _pipeline_status(run_dir, data, nodes, final_name, stop1=None, stop2=None):
+    """The WHERE AM I? text: what the run folder holds, and what to do next.
+
+    nodes: the types of the nodes in the workflow, so the advice only names what is there.
+    stop1, stop2: whether that stop is approved; None when the workflow does not have it.
+    """
+    segments = (data or {}).get("segments", [])
+    required = (data or {}).get("card_count", len(segments) + 1) if data else 0
+    cards = clips = 0
+    newest_clip, final_path = 0.0, os.path.join(run_dir or "", final_name)
+    if run_dir and os.path.isdir(run_dir):
+        cards = sum(os.path.isfile(_card_path(run_dir, i)) for i in range(required))
+        for i, seg in enumerate(segments):
+            clip = _clip_path(run_dir, int(seg.get("segment_index", i)))
+            if os.path.isfile(clip):
+                clips += 1
+                newest_clip = max(newest_clip, os.path.getmtime(clip))
+    # The join also runs after a part of the clips, so an older video is not the final one.
+    joined = bool(run_dir) and os.path.isfile(final_path)
+    final_done = (joined and clips >= len(segments)
+                  and os.path.getmtime(final_path) >= newest_clip)
+
+    if not data:
+        step = 1
+    elif clips >= len(segments):
+        step = 5 if final_done else 4
+    else:
+        step = 2 if cards < required else 3
+
+    def mark(n):
+        return "-->" if n == step else (" ok" if n < step else "   ")
+
+    def bar_of(done, total, width=20):
+        filled = int(round(width * min(done, total) / total)) if total else 0
+        return "#" * filled + "." * (width - filled)
+
+    bar = "=" * 58
+    rows = [bar, " MUSIC VIDEO - WHERE AM I?", bar]
+    if data:
+        total = float(data.get("total_duration", 0.0))
+        with_words = sum(1 for s in segments if s.get("lyrics") != INSTRUMENTAL)
+        rows += [
+            f" Project : {os.path.basename(run_dir) if run_dir else 'see Save the run'}",
+            f" Song    : {_fmt_time(total)} ({total:.2f}s) -> {len(segments)} clips, {required} cards",
+            f" Lyrics  : {data.get('lyric_source', 'custom_lyrics')}  "
+            f"({with_words}/{len(segments)} clips with words)",
+        ]
+    else:
+        rows.append(" Project : new, nothing is saved yet")
+
+    rows += ["-" * 58,
+             f" {mark(1)} STEP 1  Song timeline  " + (f"{len(segments)} clips" if data else "not saved yet"),
+             f" {mark(2)} STEP 2  Cards          "
+             + (f"{cards}/{required}  [{bar_of(cards, required)}]" if data else "waiting"),
+             f" {mark(3)} STEP 3  Video clips    "
+             + (f"{clips}/{len(segments)}  [{bar_of(clips, len(segments))}]" if data else "waiting"),
+             f" {mark(4)} STEP 4  Final video    "
+             + (final_name if final_done else
+                f"{final_name} is older than the newest clip" if joined and step == 4 else
+                f"{final_name} holds only a part of the clips" if joined else "not built yet"),
+             "-" * 58]
+
+    has = set(nodes).__contains__
+    renders_clips = has("MiniMaxSegmentsRender") or has("LTXSegmentsRender")
+    approve_1 = ["       Set 'approve_timeline' on STOP 1 to APPROVED first."] if stop1 is False else []
+    if step == 1:
+        if has("SongTimelineReview"):
+            rows += [" NEXT: choose a song and queue. Read the timeline on STOP 1.",
+                     "       When it is right, set 'approve_timeline' to APPROVED and queue again."]
+        else:
+            rows.append(" NEXT: make a project with Part 1, then choose it in the 'run' list.")
+    elif step == 2:
+        if has("StoryboardCardsRender"):
+            rows += [" NEXT: queue once. That renders every card that is missing.", *approve_1,
+                     "       The deck is saved when all cards are done. If the queue stops",
+                     "       before that, finished cards are kept: queue again."]
+        else:
+            rows.append(" NEXT: render the cards with Part 2.")
+    elif step == 3:
+        if renders_clips:
+            rows += [" NEXT: queue to render the clips that are missing.", *approve_1]
+            if stop2 is False:
+                rows.append("       Look at the cards, then set 'approve_cards' on STOP 2 to APPROVED.")
+            rows.append("       " + " ".join(_CLIP_LIMITS_HELP))
+        else:
+            rows.append(" NEXT: render the clips with Part 3.")
+    elif step == 4:
+        if has("VideoSegmentStitcher"):
+            rows += [" NEXT: queue once more. Finished clips are skipped, and all of them are",
+                     "       joined with the song.", *approve_1]
+            if stop2 is False:
+                rows.append("       Set 'approve_cards' on STOP 2 to APPROVED first.")
+        else:
+            rows.append(" NEXT: join the clips with Part 3.")
+    else:
+        rows.append(f" DONE: {final_path}")
+
+    redo = []
+    if clips:
+        redo += ["   This project has clips, so its song, timing, cards and references are fixed."]
+        if has("StoryboardProjectSave"):
+            redo.append(f"   To change those, set 'project' on Save the run to '{NEW_PROJECT}'.")
+        if renders_clips:
+            redo.append("   All clips   : set 'resume' on the clip render node to 're-render every clip'.")
+    else:
+        if has("SongTimelineReview"):
+            redo += ["   Lyrics and prompts : on STOP 1, still paused, turn on 'REGENERATE",
+                     "                        everything up to this stop' and queue."]
+        if has("StoryboardCardsRender"):
+            redo.append("   All cards          : change 'seed' on RENDER ALL CARDS and queue.")
+    if data and redo:
+        rows += ["-" * 58, " TO REDO:", *redo]
+    # The panel is narrow, and advice that runs off its edge is not read.
+    lines = [part for row in rows for part in textwrap.wrap(
+        row, 58, subsequent_indent=" " * 7, break_long_words=False, break_on_hyphens=False)]
+    return "\n".join([*lines, _gap_credit(), bar])
+
+
 class MusicVideoStatus:
     """
-    Always-on dashboard: which step the pipeline is on, what is finished, what to do
-    next, and which node's force_rerun to flip to redo a step. Never cached, so it
-    refreshes on every queue even when every other step is cached.
+    Always-on dashboard: which step the pipeline is on, what is finished and what to do
+    next. The page also fetches this text by itself, see saved_status().
     """
     @classmethod
     def INPUT_TYPES(cls):
+        unused = "Not used any more: the clips are counted in the project's own folder."
         return {
             "required": {
-                "segment_folder": ("STRING", {"default": "video"}),
-                "filename_filter": ("STRING", {"default": "LTX-2.5_i2v"}),
-                "output_filename": ("STRING", {"default": "final_music_video.mp4"}),
+                # Saved workflows store values by position, so these stay. The page hides them.
+                "segment_folder": ("STRING", {"default": "video", "tooltip": unused}),
+                "filename_filter": ("STRING", {"default": "", "tooltip": unused}),
+                "output_filename": ("STRING", {
+                    "default": "final_music_video.mp4",
+                    "tooltip": "Only used when no 'Join every clip' node is in the workflow."}),
             },
             "optional": {
                 "storyboard_data": ("STRING", {"forceInput": True}),
                 "run_dir": ("STRING", {"forceInput": True}),
-            }
+            },
+            "hidden": {"workflow_prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", )
@@ -1975,123 +2098,24 @@ class MusicVideoStatus:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")   # always refresh - it is only filesystem stats
 
-    @staticmethod
-    def _bar(done, total, width=34):
-        if total <= 0:
-            return "-" * width
-        filled = int(round(width * min(done, total) / total))
-        return "#" * filled + "." * (width - filled)
+    def report(self, segment_folder="video", filename_filter="",
+               output_filename="final_music_video.mp4", storyboard_data=None, run_dir=None,
+               workflow_prompt=None):
+        try:
+            data = json.loads(storyboard_data) if storyboard_data else None
+        except ValueError:
+            data = None
 
-    def report(self, segment_folder="video",
-               filename_filter="LTX-2.5_i2v", output_filename="final_music_video.mp4",
-               storyboard_data=None, run_dir=None):
-        out_dir = folder_paths.get_output_directory() if folder_paths else os.path.abspath("./output")
+        def box(kind, name, default=None):
+            value = next((i.get(name) for i in _nodes_of(workflow_prompt, kind)), default)
+            return default if isinstance(value, list) else value      # a list is a link
 
-        data, segments, required = None, [], 0
-        if storyboard_data:
-            try:
-                data = json.loads(storyboard_data)
-                segments = data.get("segments", [])
-                required = data.get("card_count", len(segments) + 1)
-            except Exception:
-                data = None
-
-        # --- what exists on disk right now ---
-        runs = _list_runs()
-        if not run_dir and data:
-            run_dir = data.get("run_dir")
-        cards = 0
-        if run_dir and os.path.isdir(run_dir):
-            cards = len([i for i, _ in _card_files(_run_cards_dir(run_dir))
-                         if required == 0 or i < required])
-
-        clips_dir = segment_folder if os.path.isabs(segment_folder) else os.path.join(out_dir, segment_folder)
-        clips = 0
-        if os.path.isdir(clips_dir):
-            name_filter = (filename_filter or "").strip()
-            clips = len([f for f in os.listdir(clips_dir)
-                         if f.lower().endswith((".mp4", ".mkv", ".webm"))
-                         and (not name_filter or f.startswith(name_filter))
-                         and f != output_filename])
-
-        final_path = os.path.join(out_dir, output_filename)
-        final_done = os.path.isfile(final_path)
-
-        # --- which step are we on ---
-        if not data:
-            step = 1
-        elif cards < required:
-            step = 2
-        elif clips < len(segments):
-            step = 3
-        elif not final_done:
-            step = 4
-        else:
-            step = 5
-
-        def mark(n):
-            return "-->" if n == step else (" ok" if n < step else "   ")
-
-        bar = "=" * 78
-        rows = [bar, " MUSIC VIDEO - PIPELINE STATUS", bar]
-
-        if data:
-            total = float(data.get("total_duration", 0.0))
-            with_words = sum(1 for s in segments if s.get("lyrics") != INSTRUMENTAL)
-            rows += [
-                f" Run     : {os.path.basename(run_dir) if run_dir else '(not saved yet)'}",
-                f" Song    : {_fmt_time(total)} ({total:.2f}s) -> {len(segments)} clips, {required} cards",
-                f" Lyrics  : {data.get('lyric_source', 'custom_lyrics')}  "
-                f"({with_words}/{len(segments)} clips with words)",
-            ]
-        else:
-            rows.append(" Run     : (waiting for the song to be analysed)")
-        rows.append(f" Saved runs: {len(runs)}" + (f"   newest: {runs[0]}" if runs else ""))
-
-        rows.append("-" * 78)
-        rows.append(f" {mark(1)} STEP 1  Song timeline    "
-                    + (f"{len(segments)} clips mapped" if data else "not analysed yet"))
-        rows.append(f" {mark(2)} STEP 2  Storyboard deck  {cards}/{required} cards   "
-                    f"[{self._bar(cards, required)}]" if required else
-                    f" {mark(2)} STEP 2  Storyboard deck  waiting")
-        rows.append(f" {mark(3)} STEP 3  Video clips      {clips}/{len(segments)} clips  "
-                    f"[{self._bar(clips, len(segments))}]" if segments else
-                    f" {mark(3)} STEP 3  Video clips      waiting")
-        rows.append(f" {mark(4)} STEP 4  Final video      "
-                    + (f"built -> {output_filename}" if final_done else "not built yet"))
-        rows.append("-" * 78)
-
-        if step == 1:
-            rows += [" NEXT: pick a song in 'Load Audio' and queue.",
-                     "       Then read the timeline table and flip 'approve_timeline' on."]
-        elif step == 2:
-            missing = required - cards
-            rows += [f" NEXT: {missing} card(s) still to render.",
-                     f"       Set the Queue batch count to {missing} and queue once -",
-                     "       'card_index' auto-increments so each run renders the next card.",
-                     "       Redo one card: set 'rerender_card' to its number, queue, set back to -1."]
-        elif step == 3:
-            missing = len(segments) - clips
-            rows += [" All cards are rendered. Flip 'approve_cards' on if you have not yet.",
-                     f" NEXT: {missing} video clip(s) still to render.",
-                     *("       " + line for line in _CLIP_LIMITS_HELP)]
-        elif step == 4:
-            rows += [" NEXT: every clip is rendered. Queue once more to stitch them",
-                     "       together with the song into the final video."]
-        else:
-            rows += [f" DONE: {final_path}"]
-
-        rows += ["-" * 78,
-                 " RERUN A STEP: flip 'force_rerun' (top toggle) on that node, queue, flip it off.",
-                 "   step 1 -> Audio Lyrics Segmenter    re-transcribe / re-split the song",
-                 "   step 1 -> Song Timeline Review      re-apply clip retiming",
-                 "   step 2 -> Storyboard Prompt Gen     rebuild every card prompt",
-                 "   step 2 -> Card Batch Prompter       re-render the current card",
-                 "   step 3 -> Keyframe Pair Batcher     re-render the current clip",
-                 "   step 4 -> Join clips                rebuild the final video",
-                 _gap_credit(), bar]
-
-        status = "\n".join(rows)
+        nodes = [node.get("class_type") for node in (workflow_prompt or {}).values()
+                 if isinstance(node, dict)]
+        status = _pipeline_status(
+            run_dir or (data or {}).get("run_dir"), data, nodes,
+            box("VideoSegmentStitcher", "output_filename") or output_filename,
+            box("SongTimelineReview", "approve_timeline"), box("StoryboardCardReview", "approve_cards"))
         _safe_print(status)
         return {"ui": {"text": (status,)}, "result": (status,)}
 
@@ -2176,7 +2200,7 @@ class StoryboardCardSaver:
                   f"Deck progress: {have}/{required} cards rendered.")
         report += "".join("\n" + row.strip() for row in _old_numbers_note(run_dir))
         if have < required:
-            report += f"\nStill missing {required - have}. Queue again (card_index auto-increments)."
+            report += f"\nStill missing {required - have}. Queue again to render the rest."
         else:
             report += "\nDeck complete - approve the cards to start video generation."
         _safe_print(f"[StoryboardCardSaver] {report}")
@@ -2887,7 +2911,7 @@ class StoryboardCardReview(ForceRerunMixin):
     OUTPUT_NODE = True
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
     DESCRIPTION = ("Step 2 checkpoint: verify every storyboard card rendered, then approve to "
-                   "start LTX 2.5 video generation.")
+                   "start rendering the video clips.")
 
     def review_cards(self, images, storyboard_data, approve_cards, force_rerun=False):
         data = json.loads(storyboard_data)
@@ -2917,12 +2941,11 @@ class StoryboardCardReview(ForceRerunMixin):
 
         rows.append("-" * 78)
         if approve_cards:
-            rows.append(" Cards approved. Image models are unloaded and LTX 2.5 takes over.")
+            rows.append(" Cards approved. Image models are unloaded and the video model takes over.")
         else:
             rows.extend([
                 " REVIEW  : look through the rendered cards above/left.",
-                " REDO ONE: set 'card_index' on Storyboard Card Selector, type a new prompt into",
-                "           'override_prompt', and rerender just that card.",
+                " REDO    : change 'seed' on RENDER ALL CARDS and queue for a new deck.",
                 " WHEN OK : flip 'approve_cards' on and queue again to start video generation.",
             ])
         rows.append(bar)
@@ -6425,8 +6448,8 @@ def _clip_table_board(segments, prompts, run_dir, fps, deck, for_h3):
             "remaining": len(rows) - rendered, "rows": rows}
 
 
-def saved_clip_table(project, for_h3=False, fps=24):
-    """The table of a saved project without queueing anything, or None when there is none."""
+def _saved_project(project):
+    """(run folder, project.json) of the project chosen on the page, or None without one."""
     runs = _list_runs()
     name = runs[0] if project == RUN_LATEST and runs else project
     if name not in runs:        # also keeps a made-up path out
@@ -6434,16 +6457,32 @@ def saved_clip_table(project, for_h3=False, fps=24):
     run_dir = os.path.join(_runs_root(), name)
     try:
         with open(os.path.join(run_dir, "project.json"), encoding="utf-8") as handle:
-            data = json.load(handle)
+            return run_dir, json.load(handle)
     except (OSError, ValueError):
         return None
+
+
+def saved_clip_table(project, for_h3=False, fps=24):
+    """The table of a saved project without queueing anything, or None when there is none."""
+    saved = _saved_project(project)
+    if not saved:
+        return None
+    run_dir, data = saved
     segments = data.get("segments") or []
     return _clip_table_board(segments, data.get("animation_prompts") or [], run_dir, fps,
                              data.get("card_count", len(segments) + 1), for_h3)
 
 
-def register_clip_table_route():
-    """Lets the page fill CLIP TABLE when a workflow is opened or a project is picked."""
+def saved_status(project, nodes=(), final_name="", stop1=None, stop2=None):
+    """The WHERE AM I? text without queueing anything. An unknown project counts as new."""
+    run_dir, data = _saved_project(project) or (None, None)
+    # Only a file name: this comes from the page and is looked up inside the run folder.
+    final_name = os.path.basename((final_name or "").replace("\\", "/")) or "final_music_video.mp4"
+    return _pipeline_status(run_dir, data, nodes, final_name, stop1, stop2)
+
+
+def register_project_routes():
+    """Lets the page fill CLIP TABLE and WHERE AM I? without queueing."""
     try:
         from aiohttp import web
         from server import PromptServer
@@ -6458,6 +6497,15 @@ def register_clip_table_route():
         board = await asyncio.to_thread(saved_clip_table, request_.query.get("project", ""),
                                         request_.query.get("h3") == "1")
         return web.json_response(board)
+
+    @routes.get("/music_video/status")
+    async def _status(request_):
+        ask = request_.query
+        approved = {"1": True, "0": False}
+        text = await asyncio.to_thread(
+            saved_status, ask.get("project", ""), ask.get("nodes", "").split(","),
+            ask.get("final", ""), approved.get(ask.get("stop1")), approved.get(ask.get("stop2")))
+        return web.json_response({"text": text})
 
 
 class SegmentTable(ForceRerunMixin):

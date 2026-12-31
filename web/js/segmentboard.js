@@ -16,6 +16,7 @@
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
+import { chosenProject, nodesOf, onProjectPicked } from "./project.js";
 
 const TABLE = "SegmentTable";
 const SOURCES = {
@@ -251,23 +252,6 @@ function receive(source, message, stored = false) {
  * A saved project does not need a queue to be shown: its table is fetched when a
  * workflow is opened (or the page reloaded) and when another project is picked.
  */
-const NEW_PROJECT = "<< new project >>";
-const PICKERS = { StoryboardProjectSave: "project", StoryboardProjectLoad: "run" };
-
-const nodesOf = (type) => (app.graph?.nodes || []).filter((n) => n.comfyClass === type);
-const valueOf = (node, name) => (node?.widgets || []).find((w) => w.name === name)?.value;
-
-function chosenProject() {
-  const [save] = nodesOf("StoryboardProjectSave");
-  if (save) {
-    if (valueOf(save, "run_mode") === "new run every queue") return "";
-    const project = valueOf(save, "project");
-    // A new project's name is reserved at its first queue, see projectchoice.js.
-    return project === NEW_PROJECT ? save.properties?.gap_new_project || "" : project || "";
-  }
-  return valueOf(nodesOf("StoryboardProjectLoad")[0], "run") || "";
-}
-
 let fetches = 0;
 async function showSaved() {
   const tables = nodesOf(TABLE);
@@ -297,14 +281,7 @@ app.registerExtension({
   },
 
   nodeCreated(node) {
-    const widget = (node.widgets || []).find((w) => w.name === PICKERS[node.comfyClass]);
-    if (!widget) return;
-    const callback = widget.callback;
-    widget.callback = function (...args) {
-      const result = callback?.apply(this, args);
-      showSaved();
-      return result;
-    };
+    onProjectPicked(node, showSaved);
   },
 
   async beforeRegisterNodeDef(nodeType, nodeData) {
