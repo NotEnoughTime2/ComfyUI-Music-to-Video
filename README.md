@@ -55,6 +55,7 @@ adapted to run on AMD GPUs with ROCm.
 - **[Audio models in ComfyUI's folders](#where-the-audio-models-live):** Whisper, the genre model
   and the vocal separator are looked for in ComfyUI's `models` folder first.
 - **Framing that follows the song:** a third choice for `vary_shots` on the prompt node.
+- **Named text boxes:** each large text box shows its name above it, also once you have typed in it.
 - **[MiniMax's prompt format for H3](#prompts-for-minimax-h3):** motion prompts for MiniMax H3
   follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
