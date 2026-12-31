@@ -225,6 +225,12 @@ function drawBoard(node) {
       old.textContent = `made before card ${row.changed.join(" and ")} changed`;
       text.appendChild(old);
     }
+    if (row.promptNewer) {
+      const newer = document.createElement("div");
+      newer.style.color = "#ffb44d";
+      newer.textContent = "rendered with an earlier motion prompt";
+      text.appendChild(newer);
+    }
     if (row.lyric && row.lyric !== "(instrumental)") {
       const lyric = document.createElement("div");
       lyric.style.color = "#7c8798";
@@ -318,6 +324,9 @@ function receive(source, message, stored = false) {
  * A saved project does not need a queue to be shown: its table is fetched when a
  * workflow is opened (or the page reloaded) and when another project is picked.
  */
+const usesH3 = () =>
+  nodesOf("MiniMaxSegmentsRender").length > 0 && !nodesOf("LTXSegmentsRender").length;
+
 let fetches = 0;
 async function showSaved() {
   const tables = nodesOf(TABLE);
@@ -326,9 +335,8 @@ async function showSaved() {
   const project = chosenProject();
   let plan = null;
   if (project) {
-    const h3 = nodesOf("MiniMaxSegmentsRender").length && !nodesOf("LTXSegmentsRender").length;
     try {
-      const query = new URLSearchParams({ project, h3: h3 ? "1" : "0" });
+      const query = new URLSearchParams({ project, h3: usesH3() ? "1" : "0" });
       const resp = await api.fetchApi(`/music_video/clip_table?${query}`, { cache: "no-store" });
       plan = resp.ok ? await resp.json() : null;
     } catch (err) {
@@ -346,14 +354,18 @@ async function refreshCards() {
     const state = boardState(node);
     const project = state.meta.run;
     if (!project) continue;
-    const query = new URLSearchParams({ project, h3: "0" });
+    const query = new URLSearchParams({ project, h3: usesH3() ? "1" : "0" });
     const resp = await api.fetchApi(`/music_video/clip_table?${query}`, { cache: "no-store" });
     const plan = resp.ok ? await resp.json() : null;
     if (!plan || state.meta.run !== project) continue;
     for (const row of state.rows) {
       const now = plan.rows[row.i];
       if (!now) continue;
-      for (const name of ["first", "last", "firstMarks", "lastMarks", "changed"]) row[name] = now[name];
+      for (const name of ["first", "last", "firstMarks", "lastMarks", "changed", "promptNewer"]) {
+        row[name] = now[name];
+      }
+      // A queue that is running keeps the words it started with.
+      if (row.status !== "queued" && row.status !== "now") row.prompt = now.prompt;
     }
     drawBoard(node);
   }

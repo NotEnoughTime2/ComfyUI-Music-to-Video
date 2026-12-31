@@ -512,6 +512,12 @@ picture, the prompt it is rendered from and the clips that use it.
 * Clips are never rendered again by this. A clip that was made before one of its cards changed says
   so in the table.
 
+**Change a motion prompt.** The same window has the motion prompts of the two clips beside the
+card, because they often have to change with it. They are used when those clips are rendered; a
+queue that is already running keeps the words it started with. A finished clip is left alone, and
+the table says when its motion prompt is newer than the clip. An action typed in `singing_clips`
+still takes the place of the description, and the window says so.
+
 The prompts in `project.json` stay as they were written; changes are in `<run>/card_edits.json`.
 Another seed or size on RENDER ALL CARDS, or new prompts, still make a whole new deck.
 

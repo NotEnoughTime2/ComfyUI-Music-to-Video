@@ -1172,7 +1172,7 @@ try:
     shade = lambda i: Img_.open(n._card_path(redo_run, i)).getpixel((0, 0))[0]
     deck_words = ["one", "two", "three", "four"]
     redo_data = {"segments": segs[:3], "card_count": 4, "run_dir": redo_run,
-                 "prompt_list": deck_words}
+                 "prompt_list": deck_words, "animation_prompts": ["m1", "m2", "m3"]}
     with open(os.path.join(redo_run, "project.json"), "w") as f_:
         json.dump(redo_data, f_)
     redo_json, four_ = json.dumps(redo_data), json.dumps(deck_words)
@@ -1196,6 +1196,28 @@ try:
           n.card_state(name_, 1)["words"] == "two, seen from inside" and shade(1) == 10
           and seeds_() == [0, 1, 2, 3] and [i["text"] for t, i in deck_nodes()
           if t == "CLIPTextEncode"][1:] == deck_words)
+    press(1, "motion", {"clip": 2, "words": "the jacket lies on the seat"})
+    boards_ = [r["prompt"] for r in n.saved_clip_table(name_, True)["rows"]]
+    check("card editor: an edited motion prompt reaches its clip only", boards_
+          == ["m1", "the jacket lies on the seat", "m3"], boards_)
+    for engine_, extra_ in (("MiniMaxSegmentsRender", dict(
+            sampler_name="euler", scheduler="simple", steps=8, segments_per_queue=9)),
+            ("LTXSegmentsRender", dict(end_guide_strength=0.7, negative_prompt="",
+                                       segments_per_queue=9))):
+        def sent_(written):
+            made = cm[engine_]().render_segments(
+                force_rerun=False, model="M", clip="C", video_vae="V", audio_vae="A",
+                images=torch.zeros((4, 16, 16, 3)), animation_prompts=json.dumps(written),
+                storyboard_data=redo_json, run_dir=redo_run, width=16, height=16, fps=24, seed=0,
+                **extra_)["expand"]
+            return json.dumps([m["inputs"] for m in made.values()], default=str)
+        check("card editor: " + engine_ + " renders with it", "lies on the seat" in
+              sent_(["m1", "m2", "m3"]) and "lies on the seat" not in sent_(["m1", "new", "m3"]))
+    boxed_ = n.card_state(name_, 1, {"singing": "2: words | she waves"})["clips"]
+    check("card editor: says when singing_clips replaces the description",
+          [c["action"] for c in boxed_] == ["", "she waves"], boxed_)
+    check("card editor: only the clips beside a card can be changed", "no clip 3" in raises(
+        press, 0, "motion", {"clip": 3, "words": "x"}))
     press(1, "redo", True)
     fresh_ = [i for t, i in deck_nodes() if t == "GAPStoreCardTry"]
     check("card editor: a ticked card gets a new picture with the new words", len(seeds_()) == 5
@@ -1210,6 +1232,13 @@ try:
           stop2()[0] is not None and not torch.is_tensor(stop2()[0]) and "card 2" in stop2()[1])
     for clip_ in range(3):
         open(n._clip_path(redo_run, clip_), "w").close()
+    press(1, "motion", {"clip": 2, "words": "the jacket hangs on a hook"})
+    newer_ = [r["promptNewer"] for r in n._board_rows(segs[:3], [], redo_run)]
+    check("card editor: a finished clip says that its motion prompt is newer",
+          newer_ == [False, True, False], newer_)
+    press(1, "motion", {"clip": 2, "words": "m2"})
+    check("card editor: back to the first words", n.card_state(name_, 1)["clips"][1]["prompt"]
+          == "m2" and not n.card_state(name_, 1)["clips"][1]["promptNewer"])
     press(1, "keep", 2)
     changed_ = lambda: [r["changed"] for r in n._board_rows(segs[:3], [], redo_run)]
     check("card editor: the chosen picture is the card, and STOP 2 opens",
