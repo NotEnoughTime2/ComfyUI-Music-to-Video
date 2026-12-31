@@ -348,17 +348,20 @@ def _approach_note(approach):
         return ("APPROACH: Lyrics-focused. Each shot literally shows what that "
                 "segment's own words are about - stay close to the sung line, "
                 "and do not import imagery from other verses.")
-    if a.startswith("Concert"):
-        return ("APPROACH: Concert performance. The entire video is the singer "
-                "performing this song live on ONE stage. The character reference "
+    if a.startswith(("Solo performance", "Concert")):    # the second is its old name
+        return ("APPROACH: Solo performance. The entire video is the singer "
+                "performing this song on ONE stage. The character reference "
                 "is the singer: face, haircut and one stage outfit, kept "
                 "absolutely identical in every card. The scene references are "
-                "views of that single concert stage (wide from the crowd, front "
+                "views of that single stage (wide from the front, front "
                 "at the microphone, from the wings) - the location NEVER changes. "
                 "Every card shows the singer mid-performance - singing into the "
-                "microphone, working the crowd, hitting the chorus - matched to "
-                "that segment's lyric and energy; only the lighting rig, the "
-                "framing and the crowd's energy move with the song.")
+                "microphone, moving with the music, hitting the chorus - matched to "
+                "that segment's lyric and energy; only the lighting rig and "
+                "the framing move with the song. The singer is alone: only when the "
+                "DIRECTOR'S DECISIONS ask for an audience, crowd or fans may one appear. "
+                "Otherwise leave them out of every prompt, do not even write that "
+                "there is none.")
     if a.startswith("Creative"):
         return ("APPROACH: Creative. Read the whole song as one story; let mood, "
                 "symbolism and imagery leak between verses, favour symbolic and "
