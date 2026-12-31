@@ -561,10 +561,14 @@ else. One array entry per segment, in the order given:
 
 [
   {"segment_index": <the number you were given>,
-   "card": "a still image prompt for the keyframe that opens this segment.
-            Name the shot size and angle, what the subject is doing, where they
-            are, and the light. Vary the framing from the segment before -
+   "view": "the first sentence of the still image prompt for the keyframe that
+            opens this segment: the shot size and angle, where the camera is,
+            what it looks through or past, and where the subject is.
+            Vary the framing from the segment before -
             never two identical shot sizes in a row.",
+   "card": "the rest of that image prompt: what the subject is doing, what is
+            visible around and behind them from this viewpoint, and the light.
+            It follows straight on from the view and does not repeat it.",
    "motion": "how that still moves over the next few seconds: subject motion
               first, then camera motion. Present tense, concrete, one shot, no
               cuts.",
@@ -579,6 +583,25 @@ Rules:
 - The motion prompt describes ONE continuous shot. Never write a cut, an edit,
   a transition or a montage.
 - reference_id must be one of the ids listed in the plan.
+
+Rules for the view (the image model draws exactly what it says and guesses the rest):
+- Say where the camera is as a place in the scene: inside or outside, in front of,
+  behind, beside or above what. "Low angle" alone is not a place.
+- Say where the subject is, in or on what: a seat, a room, a doorway, a stage. Do
+  this in every card, also when the card before already did. Each picture is drawn
+  without seeing the others.
+- When glass, a door or a wall is near, say which side the camera is on, which side
+  the subject is on, and what the camera looks through.
+- Never name only an object the camera is at. "From the dashboard looking at the
+  man's face" put the man outside, in front of the car. "From in front of the car,
+  through the windshield, looking inside at the man in the driver's seat" is clear.
+  So is "From the hallway, through the open door, looking into the kitchen at the
+  woman sitting at the table".
+- In a mirror shot, say where the mirror is, and whether the subject is seen only in
+  the mirror or also in front of it.
+- One camera position per card, and everything in the card must be visible from it.
+- With nobody in the frame, say where the main object or place is instead. For
+  abstract art, say how the composition fills the frame instead.
 """
 
 
@@ -644,8 +667,16 @@ def _batch_brief(segments):
     return "\n".join(lines)
 
 
-def _validate_stage_b(obj, expected_indices, valid_ref_ids):
-    """Map the reply back onto segment indices, keeping only usable entries."""
+def _join_view(view, card):
+    """The camera position opens the prompt, unless the model wrote it there itself."""
+    if not view or card.lower().startswith(view.rstrip(".").lower()):
+        return card
+    return _clean(view + ("" if view[-1] in ".!?" else ".") + " " + card, 1100)
+
+
+def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False):
+    """Map the reply back onto segment indices, keeping only usable entries.
+    `strict` also asks for the camera position of every card."""
     if isinstance(obj, dict):
         obj = obj.get("segments") or obj.get("shots") or [obj]
     if not isinstance(obj, list):
@@ -659,6 +690,10 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids):
         motion = _clean(raw.get("motion"))
         if not card or not motion:
             continue
+        view = _clean(raw.get("view"), 400)
+        if strict and not view:
+            raise ValueError("a card does not say where the camera is")
+        card = _join_view(view, card)
 
         # Trust the stated number when it is one we asked for; small models
         # sometimes renumber the batch, so fall back to arrival order.
@@ -938,10 +973,11 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
             got = None
             for attempt in range(2):
                 reply = writer.chat(_stage_b_system(follow_song), user,
-                                    max_new_tokens=260 * len(batch) + 200,
+                                    max_new_tokens=320 * len(batch) + 200,
                                     seed_offset=1000 + start + attempt)
                 try:
-                    got = _validate_stage_b(extract_json(reply), indices, valid_ref_ids)
+                    got = _validate_stage_b(extract_json(reply), indices, valid_ref_ids,
+                                            strict=attempt == 0)
                     break
                 except Exception as exc:
                     _safe_print(f"[LLMWriter] Cards {indices[0] + 1}-{indices[-1] + 1} "

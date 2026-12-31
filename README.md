@@ -58,6 +58,8 @@ adapted to run on AMD GPUs with ROCm.
 - **Named text boxes:** each large text box shows its name above it, also once you have typed in it.
 - **[MiniMax's prompt format for H3](#prompts-for-minimax-h3):** motion prompts for MiniMax H3
   follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
+- **Camera position in every card:** the LLM now says where the camera and the person are, so
+  fewer cards show the person on the wrong side of a window.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
   prompt node, now reach the LLM.
 
@@ -341,6 +343,11 @@ Budget roughly a minute per eight clips. **If the model cannot be loaded, or
 replies with something unusable, the node says so in the log and falls back to the
 rule tables** &mdash; the fallback is whole-deck on purpose, because mixing model prose
 and table prose in one storyboard reads worse than either on its own.
+
+**Where the camera is.** The model opens every card prompt by saying where the camera is, what
+it looks through and where the person is, because the image model guesses whatever is left out.
+Projects that already have prompts keep them. To write new ones, turn on *RERUN this step* or
+change `llm_seed`.
 
 **Telling the model what to do.** Type free instructions into `llm_instructions`, the last
 box on the node: *one clear viewpoint per shot*, *no rain*, *she never smiles*. Whatever you

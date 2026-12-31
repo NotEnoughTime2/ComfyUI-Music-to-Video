@@ -685,6 +685,22 @@ lw = importlib.import_module(os.path.basename(PACK) + ".llm_writer")
 check("follow the song: the model is not also told to vary",
       "never two identical" in lw._stage_b_system() and "never two" not in lw._stage_b_system(True))
 
+# The camera position opens every card prompt.
+shot_ = {"segment_index": 1, "view": "From the hallway, looking into the kitchen", "card": "She reads.",
+         "motion": "m"}
+check("a card opens with the camera position", lw._validate_stage_b([shot_], [0], set())[0]["card"]
+      == "From the hallway, looking into the kitchen. She reads.")
+check("a view the model repeated is not doubled", lw._validate_stage_b(
+    [dict(shot_, card=shot_["view"] + ". She reads.")], [0], set())[0]["card"].count("hallway") == 1)
+blind_ = [dict(shot_, view="")]
+check("a card without one is accepted on the second try only",
+      lw._validate_stage_b(blind_, [0], set())[0]["card"] == "She reads.")
+try:
+    lw._validate_stage_b(blind_, [0], set(), strict=True)
+    check("a card without a camera position is asked for again", False)
+except ValueError:
+    check("a card without a camera position is asked for again", True)
+
 # music looks map to movements
 for look in n.MUSIC_LOOKS:
     check("art movements defined for look %s" % look,
@@ -865,7 +881,8 @@ class FakeWriter:
         if system == lw._STAGE_A_SYSTEM:
             return json.dumps({"subject": "a woman", "setting": "a pier"})
         if system != lw._STAGE_C_SYSTEM:
-            return json.dumps([{"segment_index": i, "card": "CARD%d" % i, "motion": "idea%d" % i} for i in ids])
+            return json.dumps([{"segment_index": i, "view": "CARD%d" % i, "card": "Rain.",
+                                "motion": "idea%d" % i} for i in ids])
         if seed_offset == 5000:
             return json.dumps([{"segment_index": i, "description": "She walks."} for i in ids])
         FakeWriter.subjects = "SUBJECTS" in user and "a woman" in user
@@ -912,7 +929,8 @@ class StageWriter(FakeWriter):
                 {"id": "stage", "kind": "scene", "name": "Stage", "prompt": "A stage."},
                 {"id": "lamp", "kind": "prop", "name": "Lamp", "prompt": "A lamp."}]})
         ids = [int(x) for x in re.findall(r"segment_index (\d+)", user)]
-        return json.dumps([{"segment_index": i, "card": "c", "motion": "m", "reference_id": "stage"}
+        return json.dumps([{"segment_index": i, "view": "v", "card": "c", "motion": "m",
+                            "reference_id": "stage"}
                            for i in ids])
 
 
