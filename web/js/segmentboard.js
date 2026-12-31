@@ -10,14 +10,15 @@
  * prompt driving them, and the finished clip appearing in the same row the
  * moment it is written.
  *
- * Fed by "gap_board" payloads: the render node sends the full plan, each
- * segment banner sends "now", each saved clip sends "done". Expanded-subgraph
- * ui payloads land on the parent render node, which is where this listens.
+ * It lives on the CLIP TABLE node. That node reads the run folder when a queue
+ * starts; what the render node reports after that (the plan, each clip that starts,
+ * each clip that is saved) is drawn in the same table, so it follows the render.
  */
-import { app } from "../../scripts/app.js";
-import { api } from "../../scripts/api.js";
+import { app } from "../../../scripts/app.js";
+import { api } from "../../../scripts/api.js";
 
-const BOARD_NODES = { LTXSegmentsRender: 1, MiniMaxSegmentsRender: 1, SegmentTable: 1 };
+const TABLE = "SegmentTable";
+const SOURCES = { LTXSegmentsRender: 1, MiniMaxSegmentsRender: 1, SegmentTable: 1 };
 
 const STATUS_STYLE = {
   done:    { label: "done",      color: "#7fd67f", border: "#2f6b34" },
@@ -52,7 +53,8 @@ function boardElement(node) {
     fontSize: "10px", color: "#c8d0da",
   });
 
-  const widget = node.addDOMWidget("gap_board", "gap_board", el, {});
+  // The least height; ComfyUI adds what the node has left. See videoclipmaker.js.
+  const widget = node.addDOMWidget("gap_board", "gap_board", el, { getMinHeight: () => 220 });
   // Node.serialize() skips a widget only on the DIRECT `serialize` property;
   // options.serialize alone is read by nothing and the widget would then claim
   // a widgets_values slot and shift every real widget on reload.
@@ -60,14 +62,6 @@ function boardElement(node) {
   widget.serializeValue = () => undefined;
   widget.options = widget.options || {};
   widget.options.serialize = false;
-
-  widget.computeSize = function (width) {
-    const used = (node.widgets || [])
-      .filter((w) => w !== widget)
-      .reduce((h, w) => h + (w.computedHeight || LiteGraph.NODE_WIDGET_HEIGHT + 4), 0);
-    const avail = (node.size?.[1] || 0) - used - LiteGraph.NODE_TITLE_HEIGHT - 12;
-    return [width, Math.max(220, avail)];
-  };
 
   node.__gapBoardEl = el;
   return el;
@@ -110,7 +104,7 @@ function drawBoard(node) {
     el.replaceChildren();
     const hint = document.createElement("div");
     hint.style.color = "#7c8798";
-    hint.textContent = "Queue step 3 - every clip of the song will be listed here.";
+    hint.textContent = "Every clip of the song is listed here once STOP 1 is approved and the run is saved.";
     el.appendChild(hint);
     return;
   }
@@ -133,7 +127,7 @@ function drawBoard(node) {
     const line = document.createElement("div");
     Object.assign(line.style, {
       display: "grid",
-      gridTemplateColumns: "58px 78px 78px 1fr 128px",
+      gridTemplateColumns: "58px 72px 72px minmax(0, 1fr) 128px",
       gap: "6px", alignItems: "start", padding: "5px",
       marginBottom: "4px", borderRadius: "3px",
       border: `1px solid ${style.border}`,
@@ -156,7 +150,9 @@ function drawBoard(node) {
     when.textContent = `${row.time}    ${row.dur}s -> ${row.frames} frames`;
     const prompt = document.createElement("div");
     prompt.style.color = "#c8d0da";
-    prompt.style.whiteSpace = "pre-wrap";
+    // H3's prompts are long: scroll them, so that the clips stay close together.
+    Object.assign(prompt.style, { whiteSpace: "pre-wrap", maxHeight: "96px", overflow: "auto",
+                                 overflowWrap: "anywhere" });
     prompt.textContent = row.prompt || "(no prompt)";
     text.append(when, prompt);
     if (row.lyric && row.lyric !== "(instrumental)") {
@@ -199,7 +195,7 @@ function drawBoard(node) {
 function applyBoard(node, raw) {
   let message;
   try {
-    message = JSON.parse(Array.isArray(raw) ? raw.join("") : raw);
+    message = JSON.parse(raw);
   } catch (err) {
     return;
   }
@@ -226,15 +222,31 @@ function applyBoard(node, raw) {
   drawBoard(node);
 }
 
+// Stored messages are handed out again and again. Drawing an old plan a second time
+// would undo the clips finished since, so a stored one only counts when it is new.
+function receive(source, message, stored = false) {
+  const raw = message?.gap_board;
+  if (!raw || !SOURCES[source?.comfyClass]) return;
+  // Several messages of one queue can be stored as one list.
+  const all = [raw].flat();
+  const text = all.join("");
+  if (stored && source.__gapBoardSeen === text) return;
+  source.__gapBoardSeen = text;
+  const tables = source.comfyClass === TABLE ? [source]
+    : (app.graph?.nodes || []).filter((n) => n.comfyClass === TABLE);
+  for (const table of tables) for (const one of all) applyBoard(table, one);
+}
+
 app.registerExtension({
   name: "Geekatplay.VideoClipMaker.SegmentBoard",
 
   async beforeRegisterNodeDef(nodeType, nodeData) {
-    if (!BOARD_NODES[nodeData.name]) return;
+    if (!SOURCES[nodeData.name]) return;
 
     const onCreated = nodeType.prototype.onNodeCreated;
     nodeType.prototype.onNodeCreated = function () {
       const created = onCreated?.apply(this, arguments);
+      if (nodeData.name !== TABLE) return created;
       boardElement(this);
       drawBoard(this);
       if ((this.size?.[1] || 0) < 460) this.size[1] = 460;
@@ -244,7 +256,7 @@ app.registerExtension({
     const onExecuted = nodeType.prototype.onExecuted;
     nodeType.prototype.onExecuted = function (message) {
       const result = onExecuted?.apply(this, arguments);
-      if (message?.gap_board) applyBoard(this, message.gap_board);
+      receive(this, message);
       return result;
     };
   },
@@ -253,7 +265,7 @@ app.registerExtension({
     for (const [id, message] of Object.entries(outputs || {})) {
       if (!message?.gap_board) continue;
       const node = app.graph?.getNodeById?.(Number(id)) ?? app.graph?.getNodeById?.(id);
-      if (node && BOARD_NODES[node.comfyClass]) applyBoard(node, message.gap_board);
+      receive(node, message, true);
     }
   },
 });

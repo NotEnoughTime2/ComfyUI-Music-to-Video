@@ -11,6 +11,7 @@ the box to change instead.
 """
 
 import re
+import textwrap
 
 AUTO_LOOK = ("Auto", "Custom")
 # Presets that ask for the photographic realism the Abstract approach forbids.
@@ -172,11 +173,15 @@ def report(conflicts, notices):
     """The part of the STOP 1 table about conflicts, as lines."""
     if not conflicts and not notices:
         return []
+    def lines(text, indent):
+        return textwrap.wrap(text, 76, initial_indent=indent, subsequent_indent="    ")
+
     rows = [f" CHECK THESE SETTINGS ({len(conflicts) + len(notices)})"]
     for i, c in enumerate(conflicts, 1):
         label = next(o["label"] for o in c["options"] if o["name"] == c["answer"])
         agreed = c["answer"] == c["options"][0]["name"]
-        rows += [f" {i}. {c['title']}", f"    {c['now'] if agreed else 'YOU CHOSE: ' + label}"]
+        rows += lines(f"{i}. {c['title']}", " ")
+        rows += lines(c["now"] if agreed else "YOU CHOSE: " + label, "    ")
     if conflicts:
         rows += [" Agree? Then leave the lists on this node as they are. Otherwise pick another",
                  " answer there and queue again while paused, to read the new prompts."]

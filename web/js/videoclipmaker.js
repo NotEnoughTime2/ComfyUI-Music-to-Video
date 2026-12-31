@@ -7,8 +7,8 @@
  *   https://www.youtube.com/@geekatplay-ru   (Russian)
  *   https://www.youtube.com/@v-code-studio   (V-Code Studio)
  */
-import { app } from "../../scripts/app.js";
-import { api } from "../../scripts/api.js";
+import { app } from "../../../scripts/app.js";
+import { api } from "../../../scripts/api.js";
 
 /*
  * ComfyUI only renders a node's `ui.text` payload for its own PreviewAny node
@@ -21,20 +21,20 @@ import { api } from "../../scripts/api.js";
 
 const READOUT_NODES = {
   MusicVideoStatus:     { min: 260, accent: "#ffb44d" },
-  SongTimelineReview:   { min: 300, accent: "#7fd67f" },
+  SongTimelineReview:   { min: 240, accent: "#7fd67f" },
   StoryboardCardReview: { min: 200, accent: "#7fd67f" },
   StoryboardCardSaver:  { min: 120, accent: "#8fb6ff" },
   StoryboardCardLoader: { min: 160, accent: "#8fb6ff" },
   StoryboardProjectSave: { min: 110, accent: "#8fb6ff" },
-  StoryboardProjectLoad: { min: 260, accent: "#8fb6ff" },
-  StoryboardPromptGenerator: { min: 300, accent: "#e0d080" },
+  StoryboardProjectLoad: { min: 200, accent: "#8fb6ff" },
   // Part 3 - what is actually being handed to LTX 2.5 for this segment.
   KeyframePairBatcher:  { min: 380, accent: "#ffb44d" },
-  // Expanded banner/saver ui.text lands on this parent node - the live monitor.
-  LTXSegmentsRender:    { min: 340, accent: "#ffb44d" },
   SegmentVideoSaver:    { min: 160, accent: "#7fd67f" },
   VideoSegmentStitcher: { min: 260, accent: "#8fb6ff" },
 };
+
+// Not here: the prompt builder and the render nodes. The workflows show their text in
+// a preview of its own, and a second copy would push those nodes over their neighbours.
 
 const PLACEHOLDER = "Queue the workflow to see this step's status.";
 
@@ -61,7 +61,11 @@ function readout(node) {
   });
   el.textContent = PLACEHOLDER;
 
-  const widget = node.addDOMWidget("gap_readout", "gap_readout", el, {});
+  // ComfyUI gives the panel whatever height the node has left, and never less than this.
+  // A computeSize() that asks for the free height itself makes the node grow without end.
+  const widget = node.addDOMWidget("gap_readout", "gap_readout", el, {
+    getMinHeight: () => cfg.min,
+  });
 
   // A widget that serializes would occupy a widgets_values slot and shift every
   // real widget when the workflow is reloaded. Node.serialize() skips a widget
@@ -72,14 +76,6 @@ function readout(node) {
   widget.serializeValue = () => undefined;   // keeps it out of the API prompt too
   widget.options = widget.options || {};
   widget.options.serialize = false;
-
-  widget.computeSize = function (width) {
-    const used = (node.widgets || [])
-      .filter((w) => w !== widget)
-      .reduce((h, w) => h + (w.computedHeight || LiteGraph.NODE_WIDGET_HEIGHT + 4), 0);
-    const avail = (node.size?.[1] || 0) - used - LiteGraph.NODE_TITLE_HEIGHT - 12;
-    return [width, Math.max(cfg.min, avail)];
-  };
 
   node.__gapReadout = el;
   return el;

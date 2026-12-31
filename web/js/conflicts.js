@@ -25,25 +25,8 @@ function answer(node, key, name, isDefault) {
   box.value = Object.entries(answers).map(([k, v]) => `${k}=${v}`).join("; ");
 }
 
-// The explanation, as text on the node.
-function addText(node, text) {
-  const el = document.createElement("pre");
-  Object.assign(el.style, {
-    margin: "0", padding: "6px 8px", overflow: "auto", whiteSpace: "pre-wrap",
-    fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace", fontSize: "11px",
-    lineHeight: "1.35", color: "#ffb44d", background: "#0e1116",
-    border: "1px solid #ffb44d", borderRadius: "4px", boxSizing: "border-box",
-    width: "100%", height: "100%",
-  });
-  el.textContent = text;
-  const height = Math.min(320, 24 + 15 * text.split("\n").length);
-  return node.addDOMWidget("gap_conflict_text", "gap_conflict_text", el, {
-    serialize: false, getMinHeight: () => height, getMaxHeight: () => height + 60,
-  });
-}
-
-function show(node, { conflicts, text }) {
-  const shape = JSON.stringify([text, conflicts.map((c) => [c.key, c.title, c.options])]);
+function show(node, conflicts) {
+  const shape = JSON.stringify(conflicts.map((c) => [c.key, c.title, c.options]));
   if (!find(node, BOX) || node.__gapConflicts === shape) return;
   node.__gapConflicts = shape;
   for (const old of (node.widgets || []).filter((w) => w.__gapConflict)) {
@@ -62,7 +45,6 @@ function show(node, { conflicts, text }) {
     node.widgets.splice(node.widgets.indexOf(widget), 1);
     node.widgets.splice(at++, 0, widget);
   };
-  if (text) place(addText(node, text));
   conflicts.forEach((conflict, i) => {
     const labels = conflict.options.map((o, k) => (k ? OTHER : AGREE) + o.label);
     const now = Math.max(0, conflict.options.findIndex((o) => o.name === chosen[conflict.key]));

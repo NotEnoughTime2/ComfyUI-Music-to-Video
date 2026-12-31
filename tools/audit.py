@@ -926,7 +926,7 @@ def at_stop(boxes=None, answers="", more=None, **kw):
     out = stop.review_timeline(json.dumps(song), False, workflow_prompt=flow,
                                conflict_answers=answers,
                                **{"style_preset": "Auto (match the music)", **kw})
-    return json.loads(out["ui"]["gap_conflicts"][0])["conflicts"], out["result"][1], out["result"][2]
+    return json.loads(out["ui"]["gap_conflicts"][0]), out["result"][1], out["result"][2]
 
 
 retimed = json.loads(at_stop(segment_durations="6, 6, 6, 6, 6, 6")[1])["segments"]
@@ -961,7 +961,7 @@ for writer_ in (LLM_, RULES_):
         found_, _data, table_ = at_stop(boxes_, **stop_)
         hit_ = next((c for c in found_ if c["key"] == key_), None)
         label_ = f"conflict {key_} ({writer_[:5]})"
-        check(label_ + " is listed", hit_ and hit_["title"] in table_, found_)
+        check(label_ + " is listed", hit_ and hit_["title"] in " ".join(table_.split()), found_)
         if not hit_:
             continue
         seen_ = set()
@@ -1013,6 +1013,16 @@ check("notices name the box to change", all(w in notices_ for w in (
 check("a paused stop looks again, an approved one does not",
       stop.IS_CHANGED(approve_timeline=False) != stop.IS_CHANGED(approve_timeline=False)
       and stop.IS_CHANGED(approve_timeline=True) == "cached")
+
+h3_table = json.loads(cm["SegmentTable"]().build_table(json.dumps(song), "", workflow_prompt={
+    "27": {"class_type": "MiniMaxSegmentsRender", "inputs": {}}})["ui"]["gap_board"][0])["rows"]
+check("the clip table counts H3's frames in an H3 workflow",
+      h3_table[0]["frames"] == n._minimax_frames(6.0, 24), h3_table[0]["frames"])
+for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
+    paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"',
+                        open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read())
+    check("page script finds ComfyUI: " + js_, paths_ and all(
+        p.startswith("../../../scripts/") for p in paths_), paths_)
 
 # ---- report ----------------------------------------------------------------
 print("")

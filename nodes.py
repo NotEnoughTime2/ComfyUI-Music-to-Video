@@ -1323,6 +1323,8 @@ def _timeline_table(data, title, approved, notes, hint_lines, checks=()):
         bar,
         f" {title}   [ {status} ]",
         bar,
+        # First, where it is seen without scrolling.
+        *([*checks, "-" * 78] if checks else []),
         f" Song file : {os.path.basename(str(data.get('audio_path', 'n/a')))}",
         f" Duration  : {_fmt_time(total)}  ({total:.2f} s)",
         f" Clips     : {len(segments)}   ->  storyboard cards needed: {len(segments) + 1}",
@@ -1333,8 +1335,6 @@ def _timeline_table(data, title, approved, notes, hint_lines, checks=()):
         f" Lyrics    : {data.get('lyric_source', 'custom_lyrics')}"
         f"   ({sum(1 for s in segments if s.get('lyrics') != INSTRUMENTAL)}/{len(segments)} clips with words)",
         "-" * 78,
-        # Before the clips: below them it would be out of sight.
-        *([*checks, "-" * 78] if checks else []),
         " CLIP  START      END        DUR      LYRICS",
     ]
     for seg in segments:
@@ -2807,7 +2807,7 @@ class SongTimelineReview(ForceRerunMixin):
         if chosen:
             data["conflict_answers"] = chosen
         checks = conflicts.report(found, _other_conflicts(data, workflow_prompt, builder))
-        board = (json.dumps({"conflicts": found, "text": "\n".join(checks)}),)
+        board = (json.dumps(found),)
 
         if approve_timeline:
             hints = [
@@ -6422,7 +6422,8 @@ class SegmentTable(ForceRerunMixin):
                 "fps": ("INT", {"default": 24, "min": 1, "max": 120,
                                 "tooltip": "Only used to show the frame count each "
                                            "clip will render to."}),
-            }
+            },
+            "hidden": {"workflow_prompt": "PROMPT"},
         }
 
     RETURN_TYPES = ("STRING", "INT", "INT")
@@ -6440,9 +6441,10 @@ class SegmentTable(ForceRerunMixin):
         return float("nan")
 
     def build_table(self, storyboard_data, run_dir, force_rerun=False,
-                    animation_prompts="", fps=24):
+                    animation_prompts="", fps=24, workflow_prompt=None):
         data = json.loads(storyboard_data)
         segments = data.get("segments", [])
+        for_h3 = _writes_for_h3(VIDEO_MODEL_AUTO, workflow_prompt)
         deck = data.get("card_count", len(segments) + 1)
         try:
             prompts = json.loads(animation_prompts) if animation_prompts else []
@@ -6452,7 +6454,8 @@ class SegmentTable(ForceRerunMixin):
             prompts = data.get("animation_prompts") or []
 
         rows = _board_rows(segments, prompts, run_dir, fps=fps, deck=deck,
-                           budget=VIDEO_PROMPT_BUDGETS.get("LTX 2.5"))
+                           budget=None if for_h3 else VIDEO_PROMPT_BUDGETS.get("LTX 2.5"),
+                           frames_fn=_minimax_frames if for_h3 else None)
         rendered = sum(1 for r in rows if r["status"] == "done")
 
         bar = "=" * 78
