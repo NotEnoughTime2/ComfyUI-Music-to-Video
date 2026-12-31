@@ -13,9 +13,15 @@
  * It lives on the CLIP TABLE node. That node reads the run folder when a queue
  * starts; what other nodes report after that (each card that is rendered, the render
  * plan, each clip that starts, each clip that is saved) is drawn in the same table, so it follows the render.
+ *
+ * Clicking a card opens it in a large window, see cardeditor.js. The box under a card
+ * marks it to be rendered again together with the other marked ones.
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
+import {
+  changeCard, isRendering, onCardsChanged, openCard, renderCards, viewURL,
+} from "./cardeditor.js";
 import { chosenProject, nodesOf, onProjectPicked } from "./project.js";
 
 const TABLE = "SegmentTable";
@@ -30,17 +36,6 @@ const STATUS_STYLE = {
   queued:  { label: "queued",    color: "#8fb6ff", border: "#2b4a80" },
   pending: { label: "later",     color: "#7c8798", border: "#2b3340" },
 };
-
-function viewURL(ref) {
-  if (!ref || !ref.filename) return null;
-  const query = new URLSearchParams({
-    filename: ref.filename,
-    subfolder: ref.subfolder || "",
-    type: ref.type || "output",
-    v: ref.version || "",
-  });
-  return api.apiURL(`/view?${query}`);
-}
 
 function boardState(node) {
   if (!node.__gapBoard) node.__gapBoard = { rows: [], meta: {} };
@@ -72,17 +67,37 @@ function boardElement(node) {
   return el;
 }
 
-function thumb(row, which) {
+// What went wrong with a press in the table is said in its header.
+async function press(node, work) {
+  const { meta } = boardState(node);
+  meta.problem = "";
+  try {
+    await work();
+  } catch (err) {
+    meta.problem = err.message || String(err);
+  }
+  drawBoard(node);
+}
+
+const tickedCards = (rows) => [...new Set(rows.flatMap((row) => [
+  ...(row.firstMarks?.redo ? [row.cardA] : []), ...(row.lastMarks?.redo ? [row.cardB] : [])]))];
+
+function thumb(node, row, which) {
   const box = document.createElement("div");
   // Rows hold positions from 0; people count from 1.
   const number = (which === "first" ? row.cardA : row.cardB) + 1;
+  const card = number - 1;
+  const marks = row[`${which}Marks`] || {};
+  const run = boardState(node).meta.run;
   const url = viewURL(row[which]);
   if (url) {
     const img = document.createElement("img");
     img.src = url;
     img.loading = "lazy";
-    img.title = `card ${number}`;
-    Object.assign(img.style, { width: "72px", borderRadius: "2px", display: "block" });
+    img.title = `card ${number}: click to see it large, change its prompt or redo it`;
+    Object.assign(img.style, { width: "72px", borderRadius: "2px", display: "block",
+      cursor: "pointer", outline: marks.waiting ? "2px solid #ffb44d" : "" });
+    if (run) img.addEventListener("click", () => openCard(run, card));
     box.appendChild(img);
   } else {
     const empty = document.createElement("div");
@@ -97,6 +112,27 @@ function thumb(row, which) {
   caption.style.color = "#6b7686";
   caption.textContent = `card ${number}${which === "first" ? " (first)" : " (last)"}`;
   box.appendChild(caption);
+  if (url && run) {
+    const label = document.createElement("label");
+    Object.assign(label.style, { display: "flex", alignItems: "center", gap: "3px",
+      cursor: "pointer", color: marks.redo ? "#ffb44d" : "#6b7686" });
+    const tick = document.createElement("input");
+    tick.type = "checkbox";
+    tick.checked = !!marks.redo;
+    tick.style.margin = "0";
+    tick.title = `Render card ${number} again with the other ticked cards`;
+    tick.addEventListener("change", () =>
+      press(node, () => changeCard(run, card, "redo", tick.checked)));
+    label.append(tick, "redo");
+    box.appendChild(label);
+  }
+  if (marks.waiting) {
+    const news = document.createElement("div");
+    Object.assign(news.style, { color: "#ffb44d", cursor: "pointer" });
+    news.textContent = "new: choose";
+    news.addEventListener("click", () => openCard(run, card));
+    box.appendChild(news);
+  }
   return box;
 }
 
@@ -124,6 +160,29 @@ function drawBoard(node) {
   header.textContent =
     `${state.meta.engine || "render"}   ${done}/${rows.length} clips rendered` +
     (state.meta.run ? `   run ${state.meta.run}` : "");
+  const ticked = tickedCards(rows);
+  if (ticked.length) {
+    const go = document.createElement("button");
+    go.type = "button";
+    const busy = ticked.every((card) => isRendering(state.meta.run, card));
+    go.textContent = busy ? "Rendering ticked cards..." : `Render ticked cards (${ticked.length})`;
+    go.disabled = busy;
+    go.title = "Renders these cards only. The pictures in use stay until you choose.";
+    Object.assign(go.style, { marginLeft: "10px", font: "inherit", cursor: "pointer",
+      background: "#2459a0", color: "#eef2f7", border: "1px solid #3f7fd0", borderRadius: "3px" });
+    go.addEventListener("click", () => press(node, async () => {
+      go.disabled = true;
+      await renderCards(state.meta.run, ticked);
+    }));
+    header.appendChild(go);
+  }
+  if (state.meta.problem) {
+    const problem = document.createElement("div");
+    problem.style.color = "#ff8f8f";
+    problem.textContent = state.meta.problem;
+    header.appendChild(problem);
+  }
+  const scrolled = el.scrollTop;
   el.replaceChildren(header);
 
   for (const row of rows) {
@@ -145,8 +204,8 @@ function drawBoard(node) {
     label.textContent = `clip ${row.i + 1}\n${style.label}`;
     line.appendChild(label);
 
-    line.appendChild(thumb(row, "first"));
-    line.appendChild(thumb(row, "last"));
+    line.appendChild(thumb(node, row, "first"));
+    line.appendChild(thumb(node, row, "last"));
 
     const text = document.createElement("div");
     text.style.lineHeight = "1.35";
@@ -160,6 +219,12 @@ function drawBoard(node) {
                                  overflowWrap: "anywhere" });
     prompt.textContent = row.prompt || "(no prompt)";
     text.append(when, prompt);
+    if (row.changed?.length) {
+      const old = document.createElement("div");
+      old.style.color = "#ffb44d";
+      old.textContent = `made before card ${row.changed.join(" and ")} changed`;
+      text.appendChild(old);
+    }
     if (row.lyric && row.lyric !== "(instrumental)") {
       const lyric = document.createElement("div");
       lyric.style.color = "#7c8798";
@@ -195,6 +260,7 @@ function drawBoard(node) {
       requestAnimationFrame(() => line.scrollIntoView({ block: "nearest" }));
     }
   }
+  el.scrollTop = scrolled;
 }
 
 function applyBoard(node, raw) {
@@ -273,11 +339,35 @@ async function showSaved() {
   for (const table of tables) applyBoard(table, JSON.stringify(plan || { kind: "plan", rows: [] }));
 }
 
+// After a change to a card: its picture and marks, without touching the state of the
+// clips, which a running queue may have moved on.
+async function refreshCards() {
+  for (const node of nodesOf(TABLE)) {
+    const state = boardState(node);
+    const project = state.meta.run;
+    if (!project) continue;
+    const query = new URLSearchParams({ project, h3: "0" });
+    const resp = await api.fetchApi(`/music_video/clip_table?${query}`, { cache: "no-store" });
+    const plan = resp.ok ? await resp.json() : null;
+    if (!plan || state.meta.run !== project) continue;
+    for (const row of state.rows) {
+      const now = plan.rows[row.i];
+      if (!now) continue;
+      for (const name of ["first", "last", "firstMarks", "lastMarks", "changed"]) row[name] = now[name];
+    }
+    drawBoard(node);
+  }
+}
+
 app.registerExtension({
   name: "Geekatplay.VideoClipMaker.SegmentBoard",
 
   afterConfigureGraph() {
     showSaved();
+  },
+
+  setup() {
+    onCardsChanged(refreshCards);
   },
 
   nodeCreated(node) {

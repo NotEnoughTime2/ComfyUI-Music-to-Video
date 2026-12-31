@@ -63,7 +63,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import conflicts, h3_prompt, model_files, resume_cache
+from . import card_edits, conflicts, h3_prompt, model_files, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -2047,7 +2047,7 @@ def _pipeline_status(run_dir, data, nodes, final_name, stop1=None, stop2=None):
 
     redo = []
     if clips:
-        redo += ["   This project has clips, so its song, timing, cards and references are fixed."]
+        redo += ["   This project has clips, so its song, timing, prompts and references are fixed."]
         if has("StoryboardProjectSave"):
             redo.append(f"   To change those, set 'project' on Save the run to '{NEW_PROJECT}'.")
         if renders_clips:
@@ -2058,6 +2058,13 @@ def _pipeline_status(run_dir, data, nodes, final_name, stop1=None, stop2=None):
                      "                        everything up to this stop' and queue."]
         if has("StoryboardCardsRender"):
             redo.append("   All cards          : change 'seed' on RENDER ALL CARDS and queue.")
+    if cards and has("SegmentTable"):
+        redo.insert(0, "   One card           : click its picture in CLIP TABLE.")
+    undecided = card_edits.waiting(card_edits.load(run_dir))
+    if undecided:
+        rows += ["-" * 58, " CHOOSE: new picture(s) of card " + ", ".join(
+            str(i + 1) for i in undecided) + ". Click the card in CLIP TABLE. No clip renders "
+            "before that."]
     if data and redo:
         rows += ["-" * 58, " TO REDO:", *redo]
     # The panel is narrow, and advice that runs off its edge is not read.
@@ -2189,11 +2196,17 @@ class StoryboardCardSaver:
             _safe_print(f"[StoryboardCardSaver] {report}")
             return {"ui": {"text": (report,)}, "result": (report,)}
 
-        written, pictures = [], []
+        written, pictures, edits = [], [], card_edits.load(run_dir)
         for offset in range(images.shape[0]):
             index = max(1, int(card_index)) - 1 + offset
             array = images[offset].detach().cpu().numpy()
             array = np.clip(array * 255.0, 0, 255).astype(np.uint8)
+            # Another picture may have been chosen while this queue was rendering.
+            entry = card_edits.card(edits, index)
+            chosen = card_edits.try_path(run_dir, entry, entry.get("chosen"))
+            if os.path.isfile(chosen):
+                with Image.open(chosen) as picture:
+                    array = np.asarray(picture.convert("RGB"))
             pictures.append((_card_path(run_dir, index), array))
             written.append(index + 1)
         _save_pictures(run_dir, pictures, "cards")
@@ -2921,9 +2934,14 @@ class StoryboardCardReview(ForceRerunMixin):
         segments = data.get("segments", [])
         required = data.get("card_count", len(segments) + 1)
         rendered = int(images.shape[0])
+        # A new picture of a card is not in the deck until someone picks it.
+        undecided = card_edits.waiting(card_edits.load(data.get("run_dir")))
+        go = approve_cards and not undecided
 
         bar = "=" * 78
-        status = "APPROVED - video generation starts" if approve_cards else "NOT APPROVED - workflow paused here"
+        status = ("APPROVED - video generation starts" if go else
+                  "WAITING - choose a picture first" if approve_cards else
+                  "NOT APPROVED - workflow paused here")
         rows = [
             bar,
             f" STEP 2 - STORYBOARD CARD REVIEW   [ {status} ]",
@@ -2942,23 +2960,26 @@ class StoryboardCardReview(ForceRerunMixin):
         else:
             rows.append(" STATUS: card count matches the timeline exactly.")
 
+        if undecided:
+            numbers = ", ".join(str(i + 1) for i in undecided)
+            rows += [f" CHOOSE  : new picture(s) of card {numbers}. Click the card in CLIP TABLE, keep the",
+                     "           old or the new one, and queue again. No clip renders before that."]
+
         rows.append("-" * 78)
-        if approve_cards:
+        if go:
             rows.append(" Cards approved. Image models are unloaded and the video model takes over.")
-        else:
+        elif not approve_cards:
             rows.extend([
                 " REVIEW  : look through the rendered cards above/left.",
-                " REDO    : change 'seed' on RENDER ALL CARDS and queue for a new deck.",
+                " REDO    : one card: click its picture in CLIP TABLE.",
+                "           a new deck: change 'seed' on RENDER ALL CARDS and queue.",
                 " WHEN OK : flip 'approve_cards' on and queue again to start video generation.",
             ])
         rows.append(bar)
         report = "\n".join(rows)
         print(f"[StoryboardCardReview]\n{report}")
 
-        if not approve_cards:
-            return {"ui": {"text": (report,)}, "result": (_block(), report)}
-
-        return {"ui": {"text": (report,)}, "result": (images, report)}
+        return {"ui": {"text": (report,)}, "result": (images if go else _block(), report)}
 
 
 FRAMING_VARY = "vary camera per card"
@@ -5872,6 +5893,31 @@ class StoryboardReferenceSaver:
         return {"ui": {"text": (report,)}, "result": (images, folder, report)}
 
 
+def _card_denoise(reference_strength):
+    """How much freedom a card has away from its reference."""
+    return max(0.35, min(1.0, 1.0 - 0.65 * float(reference_strength)))
+
+
+def _card_picture(graph, i, model, clip, vae, negative, latent, prompt, seed, steps, cfg,
+                  sampler_name, scheduler, width, height, denoise, reference=None, tag=""):
+    """The sampler chain of one card. `reference` is the image it builds on, if any."""
+    start = latent
+    if reference is not None:
+        scaled = graph.node("ImageScale", id=f"rs{tag}{i}", image=reference,
+                            upscale_method="lanczos", width=width, height=height,
+                            crop="center")
+        start = graph.node("VAEEncode", id=f"re{tag}{i}", pixels=scaled.out(0), vae=vae)
+    positive = graph.node("CLIPTextEncode", id=f"pos{tag}{i}", text=prompt, clip=clip)
+    sampler = graph.node(
+        "KSampler", id=f"ks{tag}{i}",
+        model=model, seed=seed, steps=steps, cfg=cfg,
+        sampler_name=sampler_name, scheduler=scheduler,
+        positive=positive.out(0), negative=negative.out(0),
+        latent_image=start.out(0), denoise=denoise,
+    )
+    return graph.node("VAEDecode", id=f"vd{tag}{i}", samples=sampler.out(0), vae=vae)
+
+
 class StoryboardCardsRender:
     """
     Renders EVERY storyboard card in one queue.
@@ -5933,12 +5979,7 @@ class StoryboardCardsRender:
     def IS_CHANGED(cls, **kwargs):
         if kwargs.get("force_rerun"):
             return float("nan")
-        return "cached"
-
-    @staticmethod
-    def _card_denoise(reference_strength):
-        """How much freedom a card has away from its reference."""
-        return max(0.35, min(1.0, 1.0 - 0.65 * float(reference_strength)))
+        return f"cached {card_edits.version}"
 
     @staticmethod
     def _reference_slot(i, ref_order, assignment, reference_images):
@@ -5974,18 +6015,25 @@ class StoryboardCardsRender:
         data = json.loads(storyboard_data)
         required = data.get("card_count", len(data.get("segments", [])) + 1)
 
+        run_dir = data.get("run_dir") or ""
+        edits = card_edits.load(run_dir)
         plan, ref_order, hashes = {}, [], {}
         if reference_images is not None and reference_plan:
             plan = json.loads(reference_plan)
             ref_order = [r["id"] for r in (plan.get("references") or [])]
         for i in range(min(len(prompts), required, max_cards)):
+            entry = card_edits.card(edits, i)
+            if entry.get("redo"):
+                return needed
+            if card_edits.pinned(run_dir, entry, card_edits.base(prompts[i], seed, width, height)):
+                continue
             denoise, start = 1.0, None
             if ref_order:
                 _, slot = self._reference_slot(i, ref_order, plan.get("assignment") or {},
                                                reference_images)
                 if slot not in hashes:
                     hashes[slot] = resume_cache.image_hash(reference_images[slot])
-                denoise, start = self._card_denoise(reference_strength), hashes[slot]
+                denoise, start = _card_denoise(reference_strength), hashes[slot]
             key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
                                  scheduler, width, height, negative_prompt, denoise, start)
             if not resume_cache.has_image(key):
@@ -6014,6 +6062,9 @@ class StoryboardCardsRender:
         models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
                                                 ("model", "clip", "vae"))
         reused = 0
+        run_dir = data.get("run_dir") or ""
+        edits = card_edits.load(run_dir)
+        redone, anew = [], []
 
         # Which reference does each card build on?
         ref_order, assignment, ref_by_id = [], {}, {}
@@ -6027,7 +6078,7 @@ class StoryboardCardsRender:
                 _safe_print(f"[StoryboardCardsRender] WARNING: plan lists {len(ref_order)} "
                             f"references but only {available} image(s) were supplied; "
                             "the extras will fall back to the first reference.")
-            denoise = self._card_denoise(reference_strength)
+            denoise = _card_denoise(reference_strength)
             _safe_print(f"[StoryboardCardsRender] Building on references "
                         f"(strength {reference_strength:.2f} -> denoise {denoise:.2f}).")
         else:
@@ -6050,7 +6101,6 @@ class StoryboardCardsRender:
         combined = None
         for i in range(count):
             slot = None
-            start = latent
             card_denoise = 1.0
             ref_label = "none - rendered from an empty latent"
             if ref_order:
@@ -6063,34 +6113,49 @@ class StoryboardCardsRender:
             key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
                                  scheduler, width, height, negative_prompt, card_denoise,
                                  None if slot is None else ref_hash(slot))
+            entry = card_edits.card(edits, i)
+            made_for = card_edits.base(prompts[i], seed, width, height)
+            chosen = "" if force_rerun else card_edits.pinned(run_dir, entry, made_for)
             cached = bool(key) and not force_rerun and resume_cache.has_image(key)
+            sampling = dict(model=model, clip=clip, vae=vae, negative=negative, latent=latent,
+                            steps=steps, cfg=cfg, sampler_name=sampler_name,
+                            scheduler=scheduler, width=width, height=height,
+                            denoise=card_denoise)
+            if slot is not None and (entry.get("redo") or not (chosen or cached)):
+                sampling["reference"] = graph.node(
+                    "ImageFromBatch", id=f"rp{i}", image=reference_images, batch_index=slot,
+                    length=1).out(0)
 
-            if slot is not None and not cached:
-                picked = graph.node("ImageFromBatch", id=f"rp{i}",
-                                    image=reference_images, batch_index=slot, length=1)
-                scaled = graph.node("ImageScale", id=f"rs{i}", image=picked.out(0),
-                                    upscale_method="lanczos", width=width, height=height,
-                                    crop="center")
-                start = graph.node("VAEEncode", id=f"re{i}", pixels=scaled.out(0), vae=vae)
-
-            if cached:
+            card_seed, card_prompt = seed + i, prompts[i]
+            if chosen:
+                decoded = graph.node("ImageFromBatch", id=f"chosen{i}",
+                                     image=_load_picture(chosen), batch_index=0, length=1)
+                used = next(t for t in entry["tries"] if t["n"] == entry["chosen"])
+                card_prompt = used["words"]
+                card_seed = seed + i if used["seed"] is None else used["seed"]
+                reused += 1
+            elif cached:
                 decoded = graph.node("GAPLoadCachedImage", id=f"load{i}", key=key,
                                      board=resume_cache.card_message(i, key))
                 reused += 1
             else:
-                positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
-                sampler = graph.node(
-                    "KSampler", id=f"ks{i}",
-                    model=model, seed=seed + i, steps=steps, cfg=cfg,
-                    sampler_name=sampler_name, scheduler=scheduler,
-                    positive=positive.out(0), negative=negative.out(0),
-                    latent_image=start.out(0), denoise=card_denoise,
-                )
-                decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
+                decoded = _card_picture(graph, i, prompt=prompts[i], seed=seed + i, **sampling)
                 if key:
                     decoded = graph.node("GAPStoreCachedImage", id=f"store{i}",
                                          image=decoded.out(0), key=key,
                                          board=resume_cache.card_message(i, key))
+            if entry.get("chosen") and not chosen:
+                anew.append(i)
+            if entry.get("redo"):
+                # The deck keeps the old picture until the new one is chosen. It goes
+                # through the node that saves the new one, so STOP 2 comes after that.
+                text, new_seed = card_edits.words(entry, prompts[i]), card_edits.new_seed()
+                fresh = _card_picture(graph, i, prompt=text, seed=new_seed, tag="new", **sampling)
+                decoded = graph.node("GAPStoreCardTry", id=f"try{i}", image=fresh.out(0),
+                                     run=os.path.basename(run_dir), card=i, words=text,
+                                     seed=new_seed, made_for=json.dumps(made_for),
+                                     in_use=decoded.out(0))
+                redone.append(i + 1)
             if combined is None:
                 combined = decoded
             else:
@@ -6107,12 +6172,19 @@ class StoryboardCardsRender:
             card_rows.append(
                 "-" * 78 + "\n"
                 f" CARD {i + 1:03d}   {when}   [{seg.get('section_label', '-') if seg else '-'}]\n"
-                f"   seed      : {seed + i}    denoise {card_denoise:.2f}\n"
+                f"   seed      : {card_seed}    denoise {card_denoise:.2f}"
+                + ("    (picked in CLIP TABLE)" if chosen else "") + "\n"
                 f"   reference : {ref_label}\n"
                 f"   lyric     : {_wrap(str(seg.get('lyrics', '-')) if seg else '-', 62, 15)}\n"
                 f"   PROMPT SENT TO THE SAMPLER:\n"
-                + "\n".join("     " + ln for ln in _wrap(prompts[i], 68, 0).split("\n")))
+                + "\n".join("     " + ln for ln in _wrap(card_prompt, 68, 0).split("\n")))
 
+        # With clips the saver refuses other cards, so what was chosen stays chosen.
+        if anew and not _clip_count(run_dir):
+            card_edits.new_deck(run_dir, anew)
+        if redone:
+            _safe_print("[StoryboardCardsRender] Ticked in CLIP TABLE, so also rendering a new "
+                        f"picture of card {', '.join(map(str, redone))}.")
         _safe_print(f"[StoryboardCardsRender] {reused} of {count} card(s) were already rendered "
                     f"and are reused; rendering {count - reused}.")
 
@@ -6136,7 +6208,6 @@ class StoryboardCardsRender:
 
         # A copy next to the run, so the deck can be checked after the queue is
         # gone and diffed against the next render.
-        run_dir = data.get("run_dir") or ""
         if run_dir and os.path.isdir(run_dir):
             try:
                 out = os.path.join(run_dir, "card_prompts.txt")
@@ -6152,6 +6223,142 @@ class StoryboardCardsRender:
             "expand": graph.finalize(),
             "result": (combined.out(0), count, report),
         }
+
+
+class StoryboardCardRedo:
+    """
+    Renders new pictures of single cards of a saved project. The editor in CLIP TABLE
+    queues this node by itself, with the models and settings of RENDER ALL CARDS, so no
+    other step of the workflow runs.
+    """
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL", ),
+                "clip": ("CLIP", ),
+                "vae": ("VAE", ),
+                "project": ("STRING", {"default": "", "tooltip": "Folder name of the project."}),
+                "cards": ("STRING", {"default": "1", "tooltip": "Card numbers, e.g. 4, 8."}),
+                "steps": ("INT", {"default": 25, "min": 1, "max": 100}),
+                "cfg": ("FLOAT", {"default": 7.0, "min": 0.0, "max": 30.0, "step": 0.1}),
+                "sampler_name": (comfy.samplers.KSampler.SAMPLERS, {"default": "euler"}),
+                "scheduler": (comfy.samplers.KSampler.SCHEDULERS, {"default": "normal"}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
+                                 "tooltip": "The seed on RENDER ALL CARDS. The new pictures "
+                                            "each get a random one."}),
+                "negative_prompt": ("STRING", {"multiline": True, "default": ""}),
+                "reference_strength": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0,
+                                                 "step": 0.05}),
+                "use_references": ("BOOLEAN", {"default": True}),
+            },
+            "optional": {
+                "words": ("STRING", {"multiline": True, "default": "", "tooltip":
+                                     "Prompt for a single card. Empty: the one saved in the "
+                                     "editor."}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", )
+    RETURN_NAMES = ("NEW_PICTURE", )
+    FUNCTION = "redo"
+    OUTPUT_NODE = True
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
+    DESCRIPTION = "Used by the card editor in CLIP TABLE to render single cards again."
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def redo(self, model, clip, vae, project, cards, steps, cfg, sampler_name, scheduler, seed,
+             negative_prompt, reference_strength, use_references, words=""):
+        from comfy_execution.graph_utils import GraphBuilder
+        from PIL import Image
+
+        saved = _saved_project(project)
+        if not saved:
+            raise ValueError(f"Project '{project}' was not found in {_runs_root()}.")
+        run_dir, data = saved
+        prompts = data.get("prompt_list") or []
+        chosen = _clip_numbers(cards, len(prompts), "cards", "card",
+                               "this project's cards. They count from 1 to {}.")
+        if not chosen:
+            raise ValueError("No card was given to render.")
+        plan = data.get("reference_plan") or {}
+        ref_order = [r["id"] for r in (plan.get("references") or [])] if use_references else []
+        edits = card_edits.load(run_dir)
+
+        _stage_cleanup("StoryboardCardRedo")
+        graph = GraphBuilder()
+        negative = graph.node("CLIPTextEncode", text=negative_prompt, clip=clip)
+        done = None
+        for i in dict.fromkeys(chosen):
+            card_file = _card_path(run_dir, i)
+            if not os.path.isfile(card_file):
+                raise ValueError(f"Card {i + 1} has no picture yet. Queue the workflow to render "
+                                 "the deck first.")
+            # The size of the deck, which the boxes may no longer say.
+            with Image.open(card_file) as picture:
+                width, height = picture.size
+            reference, denoise = None, 1.0
+            if ref_order:
+                rid = (plan.get("assignment") or {}).get(str(i), ref_order[0])
+                path = card_edits.reference_file(run_dir, rid if rid in ref_order else ref_order[0])
+                if not path:
+                    raise ValueError(f"The reference picture of card {i + 1} ({rid}) is not in the "
+                                     "project's references folder. Queue the workflow once to save "
+                                     "the reference sheet.")
+                reference, denoise = _load_picture(path), _card_denoise(reference_strength)
+            text = (words.strip() and len(chosen) == 1 and words) or card_edits.words(
+                card_edits.card(edits, i), prompts[i])
+            new_seed = card_edits.new_seed()
+            latent = graph.node("EmptyLatentImage", id=f"latent{i}", width=width, height=height,
+                                batch_size=1)
+            fresh = _card_picture(graph, i, model, clip, vae, negative, latent, text, new_seed,
+                                  steps, cfg, sampler_name, scheduler, width, height, denoise,
+                                  reference)
+            stored = graph.node("GAPStoreCardTry", id=f"try{i}", image=fresh.out(0),
+                                run=os.path.basename(run_dir), card=i, words=text, seed=new_seed,
+                                made_for=json.dumps(card_edits.base(prompts[i], seed, width,
+                                                                    height)))
+            done = stored if done is None else graph.node(
+                "ImageBatch", id=f"cat{i}", image1=done.out(0), image2=stored.out(0))
+        return {"expand": graph.finalize(), "result": (done.out(0),)}
+
+
+class GAPStoreCardTry:
+    """
+    Internal: saves a new picture of one card beside the one in use. Hands on `in_use`
+    when it is given, so a deck goes on with the picture it had.
+    """
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE", ),
+                "run": ("STRING", {"default": ""}),
+                "card": ("INT", {"default": 0, "min": 0, "max": 9999}),
+                "words": ("STRING", {"multiline": True, "default": ""}),
+                "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
+                "made_for": ("STRING", {"default": "{}"}),
+            },
+            "optional": {"in_use": ("IMAGE", )},
+        }
+
+    RETURN_TYPES = ("IMAGE", )
+    FUNCTION = "store"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
+
+    def store(self, image, run, card, words, seed, made_for, in_use=None):
+        if run not in _list_runs():
+            raise ValueError(f"Project '{run}' was not found in {_runs_root()}.")
+        run_dir = os.path.join(_runs_root(), run)
+        number = card_edits.add_try(run_dir, card, card_edits.to_array(image[0]),
+                                    _card_path(run_dir, card), words, seed, json.loads(made_for))
+        _safe_print(f"[CardEditor] Card {card + 1}: picture {number} is ready. Choose it, or keep "
+                    "the old one, in CLIP TABLE.")
+        news = json.dumps({"run": run, "card": card, "try": number})
+        return {"ui": {"gap_card": (news,)}, "result": (image if in_use is None else in_use, )}
 
 
 class StoryboardCardSelector:
@@ -6451,6 +6658,12 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
     """
     cards = int(deck) if deck else (len(segments) + 1)
     queued = set(queued)
+    edits = card_edits.load(run_dir)
+
+    def marks(index):
+        entry = card_edits.card(edits, index)
+        return {"redo": bool(entry.get("redo")), "waiting": bool(entry.get("waiting"))}
+
     rows = []
     for i, seg in enumerate(segments):
         idx = int(seg.get("segment_index", i))
@@ -6480,7 +6693,12 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
             "cardB": b,
             "first": _view_ref(_card_path(run_dir, a)) if run_dir else None,
             "last": _view_ref(_card_path(run_dir, b)) if run_dir else None,
+            "firstMarks": marks(a),
+            "lastMarks": marks(b),
             "clip": clip,
+            # Cards that were changed after this clip was made from them.
+            "changed": ([c + 1 for c in card_edits.changed_cards(edits, idx, clip_path)]
+                        if clip_done else []),
             "prompt": text or "",
             "lyric": str(seg.get("lyrics", "")),
             "status": "done" if clip_done else ("queued" if i in queued else "pending"),
@@ -6561,8 +6779,77 @@ def saved_status(project, nodes=(), final_name="", stop1=None, stop2=None):
     return _pipeline_status(run_dir, data, nodes, final_name, stop1, stop2)
 
 
+def _card_clips(run_dir, index, total):
+    """{position: file} of the finished clips that end or start on this card."""
+    files = {i: _clip_path(run_dir, i) for i in (index - 1, index) if 0 <= i < total}
+    return {i: file for i, file in files.items() if os.path.isfile(file)}
+
+
+def card_state(project, index):
+    """Everything the card editor shows about one card, or None when it does not exist."""
+    saved = _saved_project(project)
+    if not saved:
+        return None
+    run_dir, data = saved
+    prompts, segments = data.get("prompt_list") or [], data.get("segments") or []
+    if not 0 <= index < len(prompts):
+        return None
+    written, edits = prompts[index], card_edits.load(run_dir)
+    entry = card_edits.card(edits, index)
+    picture = _view_ref(_card_path(run_dir, index))
+    tries = [{"n": t["n"], "words": t["words"], "seed": t["seed"],
+              "picture": _view_ref(card_edits.try_path(run_dir, entry, t["n"]))}
+             for t in entry.get("tries", [])]
+    chosen = entry.get("chosen")
+    if picture and not chosen:       # the deck's own picture, not redone so far
+        chosen = len(tries) + 1
+        tries.append({"n": chosen, "words": written, "seed": None, "picture": picture})
+    plan = data.get("reference_plan") or {}
+    names = {ref["id"]: ref.get("name") or ref["id"] for ref in plan.get("references") or []}
+    motion = data.get("animation_prompts") or []
+    clips = []
+    for i, role in ((index - 1, "ends"), (index, "starts")):
+        if not 0 <= i < len(segments):
+            continue
+        seg, file = segments[i], _clip_path(run_dir, i)
+        clips.append({
+            "number": i + 1, "role": role,
+            "time": f"{_fmt_time(seg.get('start_time', 0))} -> {_fmt_time(seg.get('end_time', 0))}",
+            "lyric": str(seg.get("lyrics", "")), "prompt": motion[i] if i < len(motion) else "",
+            "rendered": os.path.isfile(file),
+            "changed": index in card_edits.changed_cards(edits, i, file)})
+    return {"run": os.path.basename(run_dir), "card": index, "total": len(prompts),
+            "words": card_edits.words(entry, written), "written": written,
+            "redo": bool(entry.get("redo")), "waiting": entry.get("waiting"), "chosen": chosen,
+            "tries": tries, "clips": clips,
+            "reference": names.get((plan.get("assignment") or {}).get(str(index)), "")}
+
+
+def change_card(project, index, action, value):
+    """One press of a button in the card editor. Returns the new card_state()."""
+    state = card_state(project, index)
+    if not state:
+        raise ValueError("This card is not in a saved project.")
+    run_dir = _saved_project(project)[0]
+    if action == "words":
+        card_edits.save_words(run_dir, index, str(value), state["written"])
+    elif action == "redo":
+        if value and not state["tries"]:
+            raise ValueError(f"Card {index + 1} has no picture yet.")
+        card_edits.tick(run_dir, index, value)
+    elif action == "keep":
+        number = int(value)
+        # The deck's own picture has no number in the file before the card is redone.
+        if number != state["chosen"] or state["waiting"]:
+            card_edits.keep(run_dir, index, number, _card_path(run_dir, index),
+                            _card_clips(run_dir, index, state["total"] - 1))
+    else:
+        raise ValueError(f"Unknown action '{action}'.")
+    return card_state(project, index)
+
+
 def register_project_routes():
-    """Lets the page fill CLIP TABLE and WHERE AM I? without queueing."""
+    """Lets the page fill CLIP TABLE and WHERE AM I?, and redo cards, without queueing."""
     try:
         from aiohttp import web
         from server import PromptServer
@@ -6577,6 +6864,23 @@ def register_project_routes():
         board = await asyncio.to_thread(saved_clip_table, request_.query.get("project", ""),
                                         request_.query.get("h3") == "1")
         return web.json_response(board)
+
+    @routes.get("/music_video/card")
+    async def _card(request_):
+        ask = request_.query
+        number = int(ask["card"]) if ask.get("card", "").isdigit() else -1
+        return web.json_response(await asyncio.to_thread(
+            card_state, ask.get("project", ""), number))
+
+    @routes.post("/music_video/card")
+    async def _change_card(request_):
+        try:
+            ask = await request_.json()
+            return web.json_response(await asyncio.to_thread(
+                change_card, str(ask["project"]), int(ask["card"]), ask["action"],
+                ask.get("value")))
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
 
     @routes.get("/music_video/status")
     async def _status(request_):
@@ -6657,6 +6961,10 @@ class SegmentTable(ForceRerunMixin):
             lines.append(f" {r['i'] + 1:>3}   {r['time']:<20}  {r['cardA'] + 1:>3}->{r['cardB'] + 1:<3}  "
                          f"{'RENDERED' if r['status'] == 'done' else 'not rendered'}")
         missing = [r["i"] + 1 for r in rows if r["status"] != "done"]
+        for r in rows:
+            if r["changed"]:
+                lines.append(f" Clip {r['i'] + 1} was made before card "
+                             f"{', '.join(map(str, r['changed']))} changed.")
         if missing:
             shown = ", ".join(str(m) for m in missing[:14]) + (", ..." if len(missing) > 14 else "")
             lines += ["-" * 78, f" Still to render: {shown}"]
@@ -6859,6 +7167,9 @@ class LTXSegmentsRender(ForceRerunMixin):
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
                     "result": ("all clips already rendered", done, 0)}
 
+        card_edits.clips_start(run_dir, {
+            int(seg.get("segment_index", i)): (min(i, deck - 1), min(i + 1, deck - 1))
+            for i, seg in batch})
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", id="neg", text=negative_prompt, clip=clip)
         sampler = graph.node("SamplerEulerAncestral", id="samp", eta=0.0, s_noise=1.0)
@@ -7762,6 +8073,11 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
                     "result": ("all clips already rendered", done, 0)}
 
+        # A ref2va clip is not drawn towards its last card.
+        card_edits.clips_start(run_dir, {
+            int(seg.get("segment_index", i)): {min(i, deck - 1),
+                                               min(i if by_reference else i + 1, deck - 1)}
+            for i, seg in batch})
         graph = GraphBuilder()
         used_model = ref_model if by_reference else model
         # The ref2va recipe was tuned with euler, whatever the other clips use.
@@ -8088,6 +8404,8 @@ class SegmentVideoSaver(ForceRerunMixin):
             report = f"Could not write clip {idx + 1}: {exc}"
             _safe_print(f"[SegmentVideoSaver] {report}")
             return {"ui": {"text": (report,)}, "result": ("", video, report)}
+
+        card_edits.clip_saved(target_dir, idx, path)
 
         # Hand on the file, not the frames. ComfyUI keeps this node's outputs until
         # the whole queue is done, even with --cache-none, and a decoded clip is
