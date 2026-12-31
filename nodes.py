@@ -115,8 +115,17 @@ PROMPT_APPROACHES = [
     "Creative (artistic music video - mood, symbolism, ideas leak between verses)",
     "Lyrics-focused (closely follow what is being sung)",
     "Abstract (non-literal - pure mood, colour and motion)",
-    "Concert (performance video - the singer live on one stage, identical outfit & haircut)",
+    "Solo performance (the singer on one stage, identical outfit & haircut)",
 ]
+
+# What "Solo performance" was called before. Saved workflows still hold it, and the
+# prompts of finished projects are saved under it, so it is accepted as it is.
+_OLD_SOLO_APPROACH = "Concert (performance video - the singer live on one stage, identical outfit & haircut)"
+
+
+def _is_solo(approach):
+    return str(approach).startswith(("Solo performance", "Concert"))
+
 
 SUBJECT_MODES = [
     "Auto (detect from music theme & lyrics)",
@@ -370,8 +379,8 @@ MUSIC_LOOKS = {
 MUSIC_WORLDS = {
     "dark_electronic":
         "a cyberpunk world - dense neon signage bleeding into rain, holographic "
-        "light on wet chrome and glass, brutalist megastructures, silhouetted "
-        "crowds under artificial glow",
+        "light on wet chrome and glass, brutalist megastructures, long "
+        "reflections under artificial glow",
     "driving_rock":
         "a raw industrial world - concrete, steel and scaffolding, dust and haze "
         "in hard backlight, sparks, worn leather and road-scarred surfaces",
@@ -2875,7 +2884,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "tooltip": "Literal follows each lyric line. Creative reads the whole "
                                "song first - dominant mood, recurring imagery - and lets "
                                "details leak between verses. Abstract paints the mood "
-                               "instead of the words.",
+                               "instead of the words. Solo performance keeps the singer on "
+                               "one stage; an audience appears only if you ask for one in "
+                               "your own text.",
                 }),
                 "global_prompt_override": ("STRING", {
                     "multiline": True,
@@ -2961,9 +2972,11 @@ class StoryboardPromptGenerator(ForceRerunMixin):
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
     @classmethod
-    def VALIDATE_INPUTS(cls, vary_shots=None):
-        # Naming the input here replaces ComfyUI's own list check, which would
-        # refuse the True / False that older workflows hold.
+    def VALIDATE_INPUTS(cls, vary_shots=None, prompt_approach=None):
+        # Naming an input here replaces ComfyUI's own list check, which would
+        # refuse what older workflows hold: True / False, and the old approach name.
+        if prompt_approach not in (None, _OLD_SOLO_APPROACH, *PROMPT_APPROACHES):
+            return f"prompt_approach: {prompt_approach!r} is not one of {PROMPT_APPROACHES}"
         if vary_shots is None or isinstance(vary_shots, bool) or vary_shots in FRAMING_CHOICES:
             return True
         return f"vary_shots: {vary_shots!r} is not one of {FRAMING_CHOICES}"
@@ -2985,7 +2998,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
         direction = ""
-        concert = str(prompt_approach).startswith("Concert")
+        solo = _is_solo(prompt_approach)
+        # Read before the writer fills in subject and setting: only the user's own
+        # words can ask for an audience. An override replaces STOP 1's description.
+        wants_crowd = solo and _asks_for_crowd(
+            subject, setting, visual_style, motion_style, llm_instructions,
+            (global_prompt_override or "").strip() or data.get("style_description"))
         if use_llm:
             from .llm_writer import build_direction, _wants_no_people
             # 'Auto' at STOP 1 means the sound decides the look, and the model is
@@ -2993,8 +3011,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             chosen_style = (data.get("style_description")
                             if str(data.get("style_preset", "Auto")).startswith("Auto")
                             else data.get("global_prompt"))
-            # A concert is a singer on a stage, whatever subject_mode says.
-            llm_subject_mode = SUBJECT_MODES[0] if concert else subject_mode
+            # A solo performance is a singer on a stage, whatever subject_mode says.
+            llm_subject_mode = SUBJECT_MODES[0] if solo else subject_mode
             direction = build_direction(
                 subject=subject, setting=setting,
                 style=(global_prompt_override or "").strip() or chosen_style,
@@ -3107,8 +3125,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 card_prompts = animation_prompts = references = ref_assignment = None
 
         if card_prompts is None:
-            # A concert IS a singer on a stage - the approach decides both.
-            if concert:
+            # A solo performance IS a singer on a stage - the approach decides both.
+            if solo:
                 subject_mode = "Singer / Performer"
 
             # WHO and WHERE come from the song itself and subject_mode unless typed.
@@ -3117,12 +3135,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             if not (subject or "").strip():
                 subject = derived_subject
                 subject_source = f"derived ({subject_mode})"
-                if concert:
+                if solo:
                     subject += ", with a signature haircut and one stage outfit"
             if not (setting or "").strip():
-                if concert:
-                    setting = _concert_stage(music)
-                    setting_source = "concert stage (from music look)"
+                if solo:
+                    setting = _solo_stage(music)
+                    setting_source = "stage (from music look)"
                 else:
                     setting = derived_setting or "a place that matches the song's mood"
                     setting_source = "derived from lyrics/music"
@@ -3137,8 +3155,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
             # The whole deck paints inside ONE art movement, picked by the
             # sound (and reshuffled by llm_seed like the story is).
             theme["art_movement"] = _choose_art_movement(music, rng)
-            if concert:
-                story = _compose_concert_story(segments, music, subject, setting, rng)
+            if solo:
+                story = _compose_solo_story(segments, music, subject, setting, rng)
             else:
                 story = _compose_story(segments, theme, music, subject, setting, rng)
             if story:
@@ -3186,7 +3204,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                          music=music, subject_mode=subject_mode)
                 )
 
-        if concert:
+        if wants_crowd:
             by_llm = writer_used != "rule tables"
             references = _with_crowd(references, setting, global_prompt, by_llm)
         reference_plan = {"references": references, "assignment": ref_assignment}
@@ -3545,7 +3563,7 @@ _STAGE_ACTIONS = {
     "rising": [
         "beginning to run, the space blurring at the edges",
         "climbing, each step more urgent than the last",
-        "pushing through an obstacle - a door, a crowd, a current",
+        "pushing through an obstacle - a door, a thicket, a current",
         "shedding something - a coat, a bag, a hesitation - and accelerating",
     ],
     "peak": [
@@ -3661,68 +3679,69 @@ def _compose_story(segments, theme, music, subject, setting, rng):
 
 
 # --------------------------------------------------------------------------
-# Concert approach. A performance video is a story that never leaves the
+# Solo performance approach. A performance video is a story that never leaves the
 # stage: the singer, their outfit and haircut stay identical in every card,
-# and only the lighting, framing and crowd energy travel with the song.
+# and only the lighting and framing travel with the song. Nothing here may mention
+# an audience: that is the user's to ask for, in their own text.
 
 # The stage the song sounds like it belongs on, per music look.
-CONCERT_STAGES = {
+SOLO_STAGES = {
     "dark_electronic":
-        "a vast electronic concert stage - towering LED walls in teal and magenta, "
-        "laser fans cutting the smoke, a silhouetted crowd under artificial glow",
+        "a vast electronic stage - towering LED walls in teal and magenta, "
+        "laser beams cutting the smoke, reflections on a black gloss floor",
     "driving_rock":
-        "a raw rock arena stage - stacked amps and scaffolding rigs, hard white "
-        "backlight through haze, sparks, a roaring crowd pressed to the barrier",
+        "a raw rock stage - stacked amps and scaffolding rigs, hard white "
+        "backlight through haze, sparks",
     "upbeat_pop":
-        "a bright pop arena stage - colour-blocked LED screens, confetti light, "
-        "a glossy runway thrust into a cheering crowd",
+        "a bright pop stage - colour-blocked LED screens, confetti light, "
+        "a long glossy runway",
     "romantic_ballad":
         "an intimate theatre stage - warm amber spotlights, a single microphone "
-        "stand, a soft sea of lights held up in the dark",
+        "stand, small points of candlelight in the dark",
     "melancholic":
-        "a dim small-club stage - one cold spotlight, drifting haze, a quiet "
-        "audience half-lost in the shadows",
+        "a dim small-club stage - one cold spotlight, drifting haze, "
+        "bare brick half-lost in the shadows",
     "acoustic_intimate":
         "a small acoustic stage - wooden floor, warm practical bulbs and string "
-        "lights, the audience close enough to touch",
+        "lights, worn rugs underfoot",
     "ambient_dreamy":
         "an ethereal stage lost in fog - pale columns of light, slow drifting "
-        "haze, the crowd a soft silhouetted sea",
+        "haze, no visible edge to the space",
     "cinematic_neutral":
-        "a grand concert stage - clean white key light, deep black surround, "
-        "a wide silhouetted audience beyond the stage edge",
+        "a grand stage - clean white key light, deep black surround, "
+        "a polished floor running to the stage edge",
     "orchestral_classical":
-        "a concert hall stage - gilded proscenium and chandeliers, velvet and "
-        "warm tungsten light, the orchestra arrayed behind",
+        "a grand hall stage - gilded proscenium and chandeliers, velvet and "
+        "warm tungsten light, a grand piano in the half-dark behind",
     "roots_americana":
-        "an outdoor festival stage at dusk - warm string lights over wooden "
-        "boards, road cases and worn amps, a field of swaying crowd beyond",
+        "an open-air wooden stage at dusk - warm string lights over weathered "
+        "boards, road cases and worn amps, open fields beyond",
 }
 
 # What the singer DOES at each point of the set. Same stage keys as
 # _STAGE_ACTIONS so the section mapping is shared.
-_CONCERT_ACTIONS = {
+_SOLO_ACTIONS = {
     "opening": [
         "standing in darkness at the microphone as the first spotlight finds them",
-        "walking out onto the stage, the crowd noise rising to meet them",
+        "walking out onto the stage into the first light",
         "head bowed at the microphone stand, waiting for the first line",
         "silhouetted against the rig as the intro plays, still and ready",
     ],
     "journey": [
         "singing into the microphone, working the front edge of the stage",
-        "carrying the verse along the stage, making eye contact with the crowd",
+        "carrying the verse along the stage, eyes lifted past the lights",
         "singing with one hand on the microphone stand, the other marking the phrase",
         "moving across the stage mid-verse, the followspot tracking them",
     ],
     "rising": [
         "driving the build-up forward, gestures growing with the music",
-        "stepping up onto the monitor wedge, urging the crowd to rise",
+        "stepping up onto the monitor wedge, one arm driving the beat upward",
         "pulling the microphone from the stand and pacing as the energy climbs",
-        "leaning into the crowd as the lights accelerate behind them",
+        "leaning out over the stage edge as the lights accelerate behind them",
     ],
     "peak": [
         "hitting the chorus full-voice, arms wide, blinders flaring behind them",
-        "belting the hook at the stage edge, the whole crowd singing it back",
+        "belting the hook at the stage edge, the whole body behind the voice",
         "head thrown back on the biggest note, strobes and smoke erupting",
         "commanding centre stage at the climax, every light on them",
     ],
@@ -3730,44 +3749,44 @@ _CONCERT_ACTIONS = {
         "pulling back to a quiet, intimate delivery in a single spotlight",
         "singing the bridge almost in a whisper, eyes closed, the stage dark around them",
         "kneeling at the stage edge for the stripped-back passage",
-        "turning away from the crowd for one private line, silhouetted",
+        "turning away from the lights for one private line, silhouetted",
     ],
     "resolution": [
         "holding the final note as the lights fade to a single warm glow",
-        "lowering the microphone and taking in the crowd as the song ends",
+        "lowering the microphone and looking out into the dark as the song ends",
         "standing spent and smiling in the last spotlight, arm raised",
         "walking slowly upstage into the haze as the final chord rings",
     ],
 }
 
 # The lighting rig's own arc across the set, replacing the time-of-day arc.
-_CONCERT_LIGHT_ARC = [
+_SOLO_LIGHT_ARC = [
     "a single cold spotlight in the dark, the rest of the stage barely visible",
     "warm front light rising, the rig waking up colour by colour",
-    "full colour stage wash, beams sweeping the crowd in time with the music",
+    "full colour stage wash, beams sweeping the stage in time with the music",
     "blinders and strobes at full intensity, smoke lit hard from behind",
 ]
 
 
-def _concert_stage(music):
-    return CONCERT_STAGES.get((music or {}).get("look", ""),
-                              CONCERT_STAGES["cinematic_neutral"])
+def _solo_stage(music):
+    return SOLO_STAGES.get((music or {}).get("look", ""),
+                              SOLO_STAGES["cinematic_neutral"])
 
 
-def _compose_concert_story(segments, music, subject, setting, rng):
-    """The concert as a story: three views of ONE stage, performance actions
+def _compose_solo_story(segments, music, subject, setting, rng):
+    """The performance as a story: three views of ONE stage, performance actions
     per section, and the light rig as the arc. Same shape as _compose_story
     so references, cards and motion prompts need no special casing."""
     n = len(segments)
     if not n:
         return None
 
-    base = (setting or "").strip() or _concert_stage(music)
+    base = (setting or "").strip() or _solo_stage(music)
     locations = [
-        ("stage_wide", "the stage - wide from the crowd",
-         f"{base}, seen wide from within the audience"),
+        ("stage_wide", "the stage - wide from the front",
+         f"{base}, seen wide from the front, the whole stage in view"),
         ("stage_front", "the stage - front, at the microphone",
-         f"{base}, tight at the front microphone, the crowd behind the lens"),
+         f"{base}, tight at the front microphone"),
         ("stage_side", "the stage - from the wings",
          f"{base}, seen from the wings through cross-light and haze"),
     ]
@@ -3777,21 +3796,21 @@ def _compose_concert_story(segments, music, subject, setting, rng):
         pos = i / max(1, n - 1)
         stage = _STORY_STAGES.get(seg.get("section_type", "verse"), "journey")
         loc = locations[1] if stage in ("peak", "rising") else locations[i % len(locations)]
-        pool = [a for a in _CONCERT_ACTIONS[stage] if a != last_action] or _CONCERT_ACTIONS[stage]
+        pool = [a for a in _SOLO_ACTIONS[stage] if a != last_action] or _SOLO_ACTIONS[stage]
         action = rng.choice(pool)
         last_action = action
         beats.append({
             "stage": stage,
             "location_id": loc[0], "location_name": loc[1], "location_desc": loc[2],
             "action": action,
-            "light": _CONCERT_LIGHT_ARC[min(int(pos * len(_CONCERT_LIGHT_ARC) * 0.999),
-                                            len(_CONCERT_LIGHT_ARC) - 1)],
+            "light": _SOLO_LIGHT_ARC[min(int(pos * len(_SOLO_LIGHT_ARC) * 0.999),
+                                            len(_SOLO_LIGHT_ARC) - 1)],
             "motif": "",
         })
 
     logline = (f"{(subject or 'the singer').strip().rstrip('.')} performs the whole song "
-               f"live on one stage - same face, same haircut, same outfit in every shot; "
-               f"only the light, the framing and the crowd's energy travel with the song.")
+               f"on one stage - same face, same haircut, same outfit in every shot; "
+               f"only the light and the framing travel with the song.")
     return {"logline": logline, "locations": locations, "beats": beats}
 
 
@@ -4025,9 +4044,9 @@ def _build_motion_prompt(idx, seg, who, setting, motion_style, video_style,
     """One segment's video prompt: camera move, physical movement, light, pacing."""
     theme = theme or {"mood": "", "imagery": [], "keywords": []}
     abstract = approach.startswith("Abstract")
-    # Concert rides the creative rails: its story beats already carry the
+    # Solo performance rides the creative rails: its story beats already carry the
     # stage, the performance action and the rig light for every segment.
-    creative = approach.startswith("Creative") or approach.startswith("Concert")
+    creative = approach.startswith("Creative") or _is_solo(approach)
     recipe = _shot_recipe_smart(idx, music=music)
     shot_a = shot or recipe["shot"]
     shot_b = next_shot or _shot_recipe_smart(idx + 1, music=music)["shot"]
@@ -4582,9 +4601,9 @@ def _build_card_prompt(index, card_count, seg, visual_style, model_tokens, is_fi
     lyric = seg["lyrics"]
     theme = theme or {"mood": "", "imagery": [], "keywords": []}
     abstract = approach.startswith("Abstract")
-    # Concert rides the creative rails: its story beats already carry the
+    # Solo performance rides the creative rails: its story beats already carry the
     # stage, the performance action and the rig light for every segment.
-    creative = approach.startswith("Creative") or approach.startswith("Concert")
+    creative = approach.startswith("Creative") or _is_solo(approach)
     is_no_people = (subject == "no_people" or subject_mode == "No People (Scenery & Objects only)")
     subject_desc = "scenery and environment" if is_no_people else ((subject or "").strip() or "a lead figure")
     setting = (setting or "").strip()
@@ -4810,8 +4829,7 @@ SCENE_HINTS = (
      "a cold open sea under heavy sky, breaking waves, spray in the air, distant horizon"),
     ("stage", ("stage", "crowd", "concert", "microphone", "band", "spotlight", "show",
                "dance", "club"),
-     "a concert stage in darkness, hard spotlights cutting through haze, "
-     "a crowd silhouetted beyond"),
+     "a stage in darkness, hard spotlights cutting through haze"),
     ("winter", ("snow", "snowfall", "ice", "winter", "frost", "freeze", "frozen"),
      "a frozen winter landscape, snow drifting, muted blue-grey light, bare branches"),
     ("desert_sun", ("desert", "sun", "sand", "heat", "dust", "burn"),
@@ -5136,16 +5154,39 @@ def _plan_references(subject, setting, segments, global_prompt="", max_scenes=6,
 
 
 
+_CROWD_RE = re.compile(
+    r"\b(?:crowds?|audiences?|(?<!laser )(?<!ceiling )(?<!electric )fans|spectators|onlookers"
+    r"|(?:concert|festival|party)-?\s?goers)\b(?!\s*(?:-\s*free|:\s*none))", re.I)
+_CROWD_NOT_RE = re.compile(
+    r"\b(?:no|not|never|without|don'?t|avoid|exclude|omit|remove|(?:free|empty|devoid) of)\b", re.I)
+
+
+def _asks_for_crowd(*texts):
+    """Whether the user's own text wants an audience. "No crowd" is not a wish for one."""
+    for text in texts:
+        for clause in re.split(r"[.;!?\n]|\b(?:but|instead)\b",
+                               str(text or "").replace("\u2019", "'"), flags=re.I):
+            for found in _CROWD_RE.finditer(clause):
+                before = clause[:found.start()]
+                head, comma, last = before.rpartition(",")
+                # "no band, crowd or props" is one list; "no band, a big crowd" is not.
+                listed = comma and re.fullmatch(r"\s*(?:(?:or|and|any)\s*)*", last, re.I)
+                if not _CROWD_NOT_RE.search(before if listed else last if comma else before):
+                    return True
+    return False
+
+
 def _with_crowd(references, setting, global_prompt="", by_llm=False):
     """
-    A concert's references, plus its stage with the audience in front. No card is built
+    A solo performance's references, plus its stage with the audience in front, for a user
+    who asked for one. No card is built
     on it: it is there to be chosen for singing and reference clips. It comes last, so
     the other references keep their seeds and their saved renders.
     """
     stage = next((r["prompt"] for r in references if r["kind"] == "scene"), "") if by_llm else ""
     if not stage:
         lead = (global_prompt or "").strip().rstrip(".")
-        stage = (lead + ". " if lead else "") + (setting or "a concert stage").strip()
+        stage = (lead + ". " if lead else "") + (setting or "a stage").strip()
     return [*references, {
         "id": "stage_with_crowd",
         "kind": "crowd",

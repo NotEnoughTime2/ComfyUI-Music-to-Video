@@ -408,6 +408,7 @@ Its `subject` / `setting` / `visual_style` / `motion_style` fields are
 | **Creative** *(default)* | Reads the whole song first &mdash; dominant mood, recurring imagery &mdash; then each clip mixes its own imagery with an idea borrowed from another verse, plus a cinematic idea (colour shifts, particles, surreal touches, travelling light). Feels like a music video. |
 | **Lyrics-focused** | Closely follows what is sung in that clip: its actions, objects, emotions, places. |
 | **Abstract** | A real abstract PAINTING, not a blur: the music chooses one art movement &mdash; analytic cubism (Picasso, Braque) for fractured driving rhythm, Kandinsky for kinetic brightness, Rothko colour-fields for slow ache, Pollock action painting for aggression, Mir&oacute; for pop, Malevich suprematism, Klee, Frankenthaler &mdash; and the whole deck stays inside that movement, each card a different composition within it. Loud clips render dense and saturated, quiet ones sparse. Change `llm_seed` to get a different movement from the same look's candidates. No people, no places, no photographic realism. |
+| **Solo performance** | The singer performs the whole song on one stage: same face, haircut and outfit in every card, while the light and the framing follow the song. An audience appears only when your own text asks for one, for example `fans at the barrier` in `setting`. Called *Concert* before; workflows saved with that name still run and keep their saved prompts. |
 
 Camera movement, dynamic lighting, and song structure dynamics are driven by **adaptive NLP & parametric audio signal analysis**:
 - **Adaptive NLP Lyric Analysis**: Dynamically extracts action verbs, visual nouns, sensory descriptors, and emotional tone for ANY lyric line without relying on rigid static word tables.
@@ -525,12 +526,13 @@ of its own, and describe the shot yourself after a `|` if you like:
   `reference_pictures`, for example `1, 5, 13`. They go to H3 with the start frame, which keeps the
   singer, the stage and objects such as the microphone the same. They count from 1, left to right,
   and the **SAVE the reference sheet** node lists them. Eight is the most.
-  - With the **Concert** approach the sheet holds the singer, the empty stage and the stage with its
-    crowd. No card is built on the crowd pictures; they are there for you to choose here.
+  - With the **Solo performance** approach the sheet holds the singer and the empty stage. If your own
+    text asks for an audience, it also holds the stage with its crowd. No card is built on the crowd
+    pictures; they are there for you to choose here.
   - All places you choose are described to H3 as one place, seen from different positions. In a song
     with several places, give clips their own pictures on a line of their own: `7-9: 2, 6`.
   - H3 is told in a short line what each picture shows, such as "an unpopulated set reference". To use
-    your own words, write `5 = the empty stage seen from the crowd`. For pictures you connected, write
+    your own words, write `5 = the empty stage seen from the front`. For pictures you connected, write
     `singer 2 = the clothing worn by the singer` or `place 1 = the bar`.
   - In an action you write in `singing_clips`, call the singer `<Subject 1>`. The place is `<Subject 2>`,
     objects come after it, and `start frame` stands for the picture the clip begins on.

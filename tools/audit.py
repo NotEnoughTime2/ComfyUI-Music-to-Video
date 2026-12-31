@@ -617,9 +617,30 @@ r_b = gen.generate_prompts(sd, "", "", "", "", "Z-Image",
                            prompt_approach=n.PROMPT_APPROACHES[2], llm_seed=1)
 check("abstract reproducible for same seed",
       r_a["result"][0] == r_b["result"][0])
-if "Concert" in res:
-    check("Concert deck is stage-bound",
-          all(("stage" in c.lower()) or ("perform" in c.lower()) for c in res["Concert"]))
+check("Solo deck is stage-bound",
+      all(("stage" in c.lower()) or ("perform" in c.lower()) for c in res["Solo"]))
+solo_, old_solo = n.PROMPT_APPROACHES[3], n._OLD_SOLO_APPROACH
+check("the old approach name still loads", gen.VALIDATE_INPUTS(prompt_approach=old_solo) is True)
+check("an unknown approach is refused", gen.VALIDATE_INPUTS(prompt_approach="Opera") is not True)
+crowd_words = re.compile(r"\bcrowds?\b|audience|\bfans\b|concert|spectator", re.I)
+for look_ in n.MUSIC_LOOKS:
+    deck_ = gen.generate_prompts(json.dumps({"segments": [
+        dict(segs2[0], segment_index=i, section_type=s) for i, s in enumerate(list(n._STORY_STAGES) * 3)],
+        "music": dict(music, look=look_)}), "", "", "", "", "Z-Image", prompt_approach=solo_)["result"]
+    check("solo has no built-in crowd: " + look_, not crowd_words.search(" ".join(deck_[:3])),
+          crowd_words.findall(" ".join(deck_[:3])))
+check("solo tables hold no crowd", not crowd_words.search(json.dumps(
+    [n.SOLO_STAGES, n._SOLO_ACTIONS, n._SOLO_LIGHT_ARC, n.MUSIC_WORLDS])))
+check("the old name gives the same deck", gen.generate_prompts(
+    sd, "", "", "", "", "Z-Image", prompt_approach=old_solo)["result"][:3] == gen.generate_prompts(
+    sd, "", "", "", "", "Z-Image", prompt_approach=solo_)["result"][:3])
+for text_, wish_ in (("concert venue, fans watching the concert", True), ("a roaring crowd", True),
+                     ("no band, a big crowd", True), ("not a club but a crowd in a field", True),
+                     ("", False), ("no crowd", False), ("a stage without any audience", False),
+                     ("no band, crowd or props", False), ("Don\u2019t show fans", False),
+                     ("crowd-free stage", False), ("laser fans in the smoke", False),
+                     ("a crowded street", False), ("a concert stage", False)):
+    check("asks for a crowd: %r" % text_, n._asks_for_crowd("", text_) is wish_)
 
 # framing: older workflows hold True / False, and those must mean what they did
 for old, new in ((True, n.FRAMING_VARY), (False, n.FRAMING_SAME)):
@@ -767,11 +788,14 @@ for writer_ in n.PROMPT_WRITERS[:1]:
         plan_ = json.loads(gen.generate_prompts(sd, "", "", "", "", "Z-Image", prompt_writer=writer_,
                                                 prompt_approach=ap)["result"][2])
         kinds_ = [r["kind"] for r in plan_["references"]]
-        is_concert = ap.startswith("Concert")
-        check("only a concert sheet has the crowd: " + ap.split(" ")[0],
-              kinds_.count("crowd") == int(is_concert), kinds_)
-        if is_concert:
-            check("a concert sheet has the singer, the stage and the crowd last",
+        check("no crowd on the sheet unless asked for: " + ap.split(" ")[0],
+              "crowd" not in kinds_, kinds_)
+        if n._is_solo(ap):
+            plan_ = json.loads(gen.generate_prompts(
+                sd, "", "", "", "", "Z-Image", prompt_writer=writer_, prompt_approach=ap,
+                global_prompt_override="concert venue, fans watching the concert")["result"][2])
+            kinds_ = [r["kind"] for r in plan_["references"]]
+            check("a solo sheet with an asked-for crowd has the singer, the stage and the crowd last",
                   kinds_[0] == "character" and "scene" in kinds_ and kinds_[-1] == "crowd", kinds_)
             crowd_ = plan_["references"][-1]
             check("no card is built on the crowd", crowd_["id"] not in plan_["assignment"].values())
@@ -872,11 +896,13 @@ class StageWriter(FakeWriter):
 
 lw._open_writer = lambda *a, **k: StageWriter()
 kept_refs = [r["id"] for r in lw.write_storyboard(sd, "fake")[2]["references"]]
-concert_ = [a for a in n.PROMPT_APPROACHES if a.startswith("Concert")][0]
-kept_refs2 = json.loads(gen.generate_prompts(
-    sd, "", "", "", "", "Z-Image", prompt_writer=n.PROMPT_WRITERS[2], llm_model="fake", llm_seed=77,
-    prompt_approach=concert_, workflow_prompt=ltx_flow)["result"][2])["references"]
-check("LLM: a concert gets the crowd in front of its own stage",
+kept_refs2, kept_refs3 = (json.loads(gen.generate_prompts(
+    sd, "", typed_, "", "", "Z-Image", prompt_writer=n.PROMPT_WRITERS[2], llm_model="fake", llm_seed=77,
+    prompt_approach=solo_, workflow_prompt=ltx_flow)["result"][2])["references"]
+    for typed_ in ("a club with a crowd", ""))
+check("LLM: no crowd picture unless asked for",
+      [r["id"] for r in kept_refs3] == ["singer", "stage"], kept_refs3)
+check("LLM: an asked-for crowd stands in front of the singer's own stage",
       [r["id"] for r in kept_refs2] == ["singer", "stage", "stage_with_crowd"]
       and kept_refs2[-1]["prompt"].startswith("A stage. A dense"), kept_refs2)
 check("LLM: the singer stays on the sheet when no card uses them",
