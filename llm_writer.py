@@ -441,21 +441,22 @@ def _song_brief(data, max_segments=60):
         lines.append(
             "SOUND: {tempo} BPM, {key} {mode}, energy {energy}, "
             "brightness {bright} Hz, percussive {perc}, mood '{emo}' "
-            "(arousal {ar}, valence {va}), suggested look '{look}'.".format(
+            "(arousal {ar}, valence {va}){look}.".format(
                 tempo=music.get("tempo", "?"), key=music.get("key", "?"),
                 mode=music.get("mode", "?"), energy=music.get("energy", "?"),
                 bright=music.get("brightness_hz", "?"),
                 perc=music.get("percussive_ratio", "?"),
                 ar=music.get("arousal", "?"), va=music.get("valence", "?"),
                 emo=str(music.get("emotional_tone", "")).replace("_", " "),
-                look=str(music.get("look", "")).replace("_", " ")))
-        if music.get("palette"):
+                look="" if music.get("no_world") else ", suggested look '{}'".format(
+                    str(music.get("look", "")).replace("_", " "))))
+        if music.get("palette") and not music.get("no_world"):
             lines.append(f"PALETTE the sound suggests: {music['palette']}")
         # The genre's visual world, as measured from the audio - the model
         # grounds its style choice in this instead of free-associating.
         try:
             from .nodes import MUSIC_WORLDS
-            world = MUSIC_WORLDS.get(music.get("look", ""))
+            world = None if music.get("no_world") else MUSIC_WORLDS.get(music.get("look", ""))
             if world:
                 lines.append(f"GENRE WORLD the sound implies: {world}")
         except Exception:

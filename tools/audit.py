@@ -909,6 +909,111 @@ check("LLM: the singer stays on the sheet when no card uses them",
       kept_refs == ["singer", "stage"], kept_refs)
 n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer = kept_io
 
+# ---- 7. STOP 1: retiming and conflicts -------------------------------------
+cf = n.conflicts
+check("conflicts.py uses the real choices", cf.CREATIVE == n.PROMPT_APPROACHES[0]
+      and cf.ANYONE == n.SUBJECT_MODES[0] and cf.NO_PRESET in n.STYLE_PRESETS
+      and set(cf.PHOTOGRAPHIC) <= set(n.STYLE_PRESETS))
+stop = cm["SongTimelineReview"]()
+quiet_loud = [0.05] * 12 + [0.3] * 12 + [0.1] * 12
+song = {"segments": [dict(s) for s in segs2], "card_count": 4, "total_duration": 36.0,
+        "target_duration": 6.0, "lyric_source": "large-v3",
+        "music": dict(music, rms_profile=quiet_loud, frame_sec=1.0)}
+
+
+def at_stop(boxes=None, answers="", more=None, **kw):
+    flow = {"7": {"class_type": "StoryboardPromptGenerator", "inputs": boxes or {}}, **(more or {})}
+    out = stop.review_timeline(json.dumps(song), False, workflow_prompt=flow,
+                               conflict_answers=answers,
+                               **{"style_preset": "Auto (match the music)", **kw})
+    return json.loads(out["ui"]["gap_conflicts"][0])["conflicts"], out["result"][1], out["result"][2]
+
+
+retimed = json.loads(at_stop(segment_durations="6, 6, 6, 6, 6, 6")[1])["segments"]
+check("retimed clips keep loudness and section",
+      all("local_energy" in s and "section_type" in s for s in retimed)
+      and retimed[2]["local_energy"] > 0.9 > 0.4 > retimed[0]["local_energy"], retimed)
+check("retimed: 'follow the song' still finds the loud part",
+      n._song_framing(retimed, 7) != n._song_framing([dict(s, local_energy=0, section_type="verse")
+                                                      for s in retimed], 7))
+
+LLM_, RULES_ = n.PROMPT_WRITERS[2], n.PROMPT_WRITERS[0]
+SOLO_, ABSTRACT_ = n.PROMPT_APPROACHES[3], n.PROMPT_APPROACHES[2]
+BAND_, NOBODY_ = n.SUBJECT_MODES[3], n.SUBJECT_MODES[5]
+check("nothing typed, nothing to warn about",
+      at_stop()[0] == [] and "CHECK THESE" not in at_stop()[2])
+NOIR = {"style_preset": "Film noir"}
+cases = [
+    ("look", {"global_prompt_override": "a concert venue"}, NOIR),
+    ("style", {}, dict(NOIR, style_description="bright pastel")),
+    ("abstract_look", {"prompt_approach": ABSTRACT_}, NOIR),
+    ("abstract_who", {"prompt_approach": ABSTRACT_, "subject": "a drummer"}, {}),
+    ("solo", {"prompt_approach": SOLO_, "subject_mode": BAND_}, {}),
+    ("who", {"subject_mode": NOBODY_, "subject": "a drummer"}, {}),
+    ("places", {"setting": "a quiet beach"}, {}),
+    ("sound", {"setting": "a quiet beach"}, {}),
+]
+for writer_ in (LLM_, RULES_):
+    for key_, boxes_, stop_ in cases:
+        if key_ == "places" and writer_ == LLM_:
+            continue
+        boxes_ = dict(boxes_, prompt_writer=writer_)
+        found_, _data, table_ = at_stop(boxes_, **stop_)
+        hit_ = next((c for c in found_ if c["key"] == key_), None)
+        label_ = f"conflict {key_} ({writer_[:5]})"
+        check(label_ + " is listed", hit_ and hit_["title"] in table_, found_)
+        if not hit_:
+            continue
+        seen_ = set()
+        for option_ in hit_["options"]:
+            again_, data_, _t = at_stop(boxes_, f"{key_}={option_['name']}", **stop_)
+            check(label_ + " answer sticks: " + option_["name"], next(
+                c for c in again_ if c["key"] == key_)["answer"] == option_["name"])
+            directions_ = []
+            real_open, io_ = lw._open_writer, (n.resume_cache.load_json, n.resume_cache.save_json)
+
+            class Spy:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def chat(self, system, user, **kw):
+                    directions_.append(user)
+                    raise RuntimeError("seen")
+            lw._open_writer = lambda *a, **k: Spy()
+            n.resume_cache.load_json = lambda key: None
+            n.resume_cache.save_json = lambda key, value: None
+            try:
+                seen_.add(json.dumps(gen.generate_prompts(data_, **{
+                    "subject": "", "setting": "", "visual_style": "", "motion_style": "",
+                    "image_generator_model": "Z-Image", "llm_model": "x", **boxes_})["result"][:3]))
+            except RuntimeError:
+                seen_.add(directions_[0])
+            finally:
+                lw._open_writer = real_open
+                n.resume_cache.load_json, n.resume_cache.save_json = io_
+        check(label_ + ": every answer gives other prompts", len(seen_) == len(hit_["options"]),
+              f"{len(seen_)} of {len(hit_['options'])}")
+check("agreeing changes nothing in the timeline",
+      "conflict_answers" not in json.loads(at_stop(cases[0][1], "look=override", **NOIR)[1]))
+check("an answer to a conflict that is gone is dropped",
+      "conflict_answers" not in json.loads(at_stop({}, "look=stop1", **NOIR)[1]))
+notices_ = at_stop({"prompt_writer": RULES_, "llm_instructions": "no rain"}, more={
+    "4": {"class_type": "AudioLyricsSegmenter",
+          "inputs": {"audio_path": "x.mp3", "audio": ["3", 0], "custom_lyrics": "la"}},
+    "18": {"class_type": "StoryboardCardsRender", "inputs": {"negative_prompt": "crowd", "cfg": 1.0}},
+    "27": {"class_type": "MiniMaxSegmentsRender",
+           "inputs": {"force_rerun": True, "resume": True, "singing_clips": "1-2",
+                      "reference_clips": "2, 3"}}})[2]
+check("notices name the box to change", all(w in notices_ for w in (
+    "llm_instructions is not used", "audio_path wins", "custom_lyrics were only",
+    "for the cards is not used", "RERUN on the clip", "reference_clips: 2. They")), notices_)
+check("a paused stop looks again, an approved one does not",
+      stop.IS_CHANGED(approve_timeline=False) != stop.IS_CHANGED(approve_timeline=False)
+      and stop.IS_CHANGED(approve_timeline=True) == "cached")
+
 # ---- report ----------------------------------------------------------------
 print("")
 print("=" * 70)
