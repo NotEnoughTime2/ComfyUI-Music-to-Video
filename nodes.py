@@ -1646,7 +1646,9 @@ def _view_ref(path):
         rel = rel.replace("\\", "/")
         return {"filename": os.path.basename(rel),
                 "subfolder": os.path.dirname(rel),
-                "type": "output"}
+                "type": "output",
+                # A picture rendered again keeps its name; this makes the page fetch it.
+                "version": int(os.path.getmtime(path) * 1000)}
     except Exception:
         return None
 
@@ -2178,7 +2180,10 @@ class StoryboardCardSaver:
         else:
             report += "\nDeck complete - approve the cards to start video generation."
         _safe_print(f"[StoryboardCardSaver] {report}")
-        return {"ui": {"text": (report,)}, "result": (report,)}
+        # CLIP TABLE read the run folder when the queue started, before these existed.
+        cards = json.dumps({"kind": "cards", "cards": {
+            number - 1: _view_ref(path) for number, (path, _array) in zip(written, pictures)}})
+        return {"ui": {"text": (report,), "gap_board": (cards,)}, "result": (report,)}
 
 
 class StoryboardCardLoader:
@@ -5966,7 +5971,8 @@ class StoryboardCardsRender:
                 start = graph.node("VAEEncode", id=f"re{i}", pixels=scaled.out(0), vae=vae)
 
             if cached:
-                decoded = graph.node("GAPLoadCachedImage", id=f"load{i}", key=key)
+                decoded = graph.node("GAPLoadCachedImage", id=f"load{i}", key=key,
+                                     board=resume_cache.card_message(i, key))
                 reused += 1
             else:
                 positive = graph.node("CLIPTextEncode", id=f"pos{i}", text=prompts[i], clip=clip)
@@ -5980,7 +5986,8 @@ class StoryboardCardsRender:
                 decoded = graph.node("VAEDecode", id=f"vd{i}", samples=sampler.out(0), vae=vae)
                 if key:
                     decoded = graph.node("GAPStoreCachedImage", id=f"store{i}",
-                                         image=decoded.out(0), key=key)
+                                         image=decoded.out(0), key=key,
+                                         board=resume_cache.card_message(i, key))
             if combined is None:
                 combined = decoded
             else:
@@ -6407,6 +6414,52 @@ def _load_handoff(run_dir, prev_idx):
         return None
 
 
+def _clip_table_board(segments, prompts, run_dir, fps, deck, for_h3):
+    """What CLIP TABLE draws, read from the run folder."""
+    rows = _board_rows(segments, prompts, run_dir, fps=fps, deck=deck,
+                       budget=None if for_h3 else VIDEO_PROMPT_BUDGETS.get("LTX 2.5"),
+                       frames_fn=_minimax_frames if for_h3 else None)
+    rendered = sum(1 for r in rows if r["status"] == "done")
+    return {"kind": "plan", "engine": "clip table", "run": os.path.basename(run_dir or ""),
+            "total": len(rows), "batch": 0, "done": rendered,
+            "remaining": len(rows) - rendered, "rows": rows}
+
+
+def saved_clip_table(project, for_h3=False, fps=24):
+    """The table of a saved project without queueing anything, or None when there is none."""
+    runs = _list_runs()
+    name = runs[0] if project == RUN_LATEST and runs else project
+    if name not in runs:        # also keeps a made-up path out
+        return None
+    run_dir = os.path.join(_runs_root(), name)
+    try:
+        with open(os.path.join(run_dir, "project.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    segments = data.get("segments") or []
+    return _clip_table_board(segments, data.get("animation_prompts") or [], run_dir, fps,
+                             data.get("card_count", len(segments) + 1), for_h3)
+
+
+def register_clip_table_route():
+    """Lets the page fill CLIP TABLE when a workflow is opened or a project is picked."""
+    try:
+        from aiohttp import web
+        from server import PromptServer
+        routes = PromptServer.instance.routes
+    except (ImportError, AttributeError):
+        return      # imported outside a running ComfyUI (audit, tests)
+
+    import asyncio
+
+    @routes.get("/music_video/clip_table")
+    async def _clip_table(request_):
+        board = await asyncio.to_thread(saved_clip_table, request_.query.get("project", ""),
+                                        request_.query.get("h3") == "1")
+        return web.json_response(board)
+
+
 class SegmentTable(ForceRerunMixin):
     """
     Every segment of the song in one table on the canvas: the first and last
@@ -6461,10 +6514,9 @@ class SegmentTable(ForceRerunMixin):
         if not prompts:
             prompts = data.get("animation_prompts") or []
 
-        rows = _board_rows(segments, prompts, run_dir, fps=fps, deck=deck,
-                           budget=None if for_h3 else VIDEO_PROMPT_BUDGETS.get("LTX 2.5"),
-                           frames_fn=_minimax_frames if for_h3 else None)
-        rendered = sum(1 for r in rows if r["status"] == "done")
+        board = _clip_table_board(segments, prompts, run_dir, fps, deck, for_h3)
+        rows = board["rows"]
+        rendered = board["done"]
 
         bar = "=" * 78
         lines = [bar, " CLIP TABLE", bar,
@@ -6486,10 +6538,6 @@ class SegmentTable(ForceRerunMixin):
         report = "\n".join(lines)
         _safe_print(f"[SegmentTable] {rendered}/{len(rows)} clip(s) rendered.")
 
-        board = {"kind": "plan", "engine": "clip table",
-                 "run": os.path.basename(run_dir or ""),
-                 "total": len(rows), "batch": 0,
-                 "done": rendered, "remaining": len(rows) - rendered, "rows": rows}
         return {"ui": {"text": (report,), "gap_board": (json.dumps(board),)},
                 "result": (report, rendered, len(rows))}
 

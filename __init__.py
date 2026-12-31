@@ -40,6 +40,7 @@ from .nodes import (
 )
 from .resume_cache import GAPLoadCachedImage, GAPStoreCachedImage
 from .llm_server import register_route
+from .nodes import register_clip_table_route
 
 NODE_CLASS_MAPPINGS = {
     "AudioLyricsSegmenter": AudioLyricsSegmenter,
@@ -110,5 +111,7 @@ WEB_DIRECTORY = "./web"
 
 # The list behind the 'choose model' button on the prompt builder.
 register_route()
+# CLIP TABLE of a saved project, before anything is queued.
+register_clip_table_route()
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

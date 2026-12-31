@@ -1018,6 +1018,30 @@ h3_table = json.loads(cm["SegmentTable"]().build_table(json.dumps(song), "", wor
     "27": {"class_type": "MiniMaxSegmentsRender", "inputs": {}}})["ui"]["gap_board"][0])["rows"]
 check("the clip table counts H3's frames in an H3 workflow",
       h3_table[0]["frames"] == n._minimax_frames(6.0, 24), h3_table[0]["frames"])
+with tempfile.TemporaryDirectory(dir=n.folder_paths.get_output_directory()) as run_:
+    cards_ = json.loads(cm["StoryboardCardSaver"]().save_card(
+        torch.zeros((4, 8, 8, 3)), 1, json.dumps(song), run_)["ui"]["gap_board"][0])
+    check("saved cards are reported to the clip table",
+          cards_["kind"] == "cards" and sorted(cards_["cards"]) == ["0", "1", "2", "3"]
+          and all(c and c["version"] for c in cards_["cards"].values()), cards_)
+
+check("a card is shown as soon as it is stored or read back", all(
+    json.loads(cls().__getattribute__(cls.FUNCTION)(**kw_)["ui"]["gap_board"][0])["cards"].keys() == {"2"}
+    for cls, kw_ in ((cm["GAPStoreCachedImage"], {"image": torch.zeros((1, 8, 8, 3))}),
+                     (cm["GAPLoadCachedImage"], {}))
+    for kw_ in [dict(kw_, key="audit_card", board=n.resume_cache.card_message(2, "audit_card"))]))
+os.remove(n.resume_cache._image_path("audit_card"))
+saved_ = os.path.join(n._runs_root(), "audit_table__20260101-000000__abc123")
+os.makedirs(saved_)
+try:
+    json.dump(song, open(os.path.join(saved_, "project.json"), "w"))
+    check("a saved project's table needs no queue",
+          len(n.saved_clip_table(os.path.basename(saved_), True)["rows"]) == 3)
+    check("no table for an unknown project or a path",
+          n.saved_clip_table("nope") is None and n.saved_clip_table("../" + os.path.basename(root)) is None)
+finally:
+    shutil.rmtree(saved_)
+
 for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
     paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"',
                         open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read())
