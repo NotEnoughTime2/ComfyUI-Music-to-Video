@@ -348,8 +348,8 @@ def _approach_note(approach):
         return ("APPROACH: Lyrics-focused. Each shot literally shows what that "
                 "segment's own words are about - stay close to the sung line, "
                 "and do not import imagery from other verses.")
-    if a.startswith(("Solo performance", "Concert")):    # the second is its old name
-        return ("APPROACH: Solo performance. The entire video is the singer "
+    if a.startswith(("Stage performance", "Solo performance", "Concert")):    # two old names
+        return ("APPROACH: Stage performance. The entire video is the singer "
                 "performing this song on ONE stage. The character reference "
                 "is the singer: face, haircut and one stage outfit, kept "
                 "absolutely identical in every card. The scene references are "
@@ -358,10 +358,10 @@ def _approach_note(approach):
                 "Every card shows the singer mid-performance - singing into the "
                 "microphone, moving with the music, hitting the chorus - matched to "
                 "that segment's lyric and energy; only the lighting rig and "
-                "the framing move with the song. The singer is alone: only when the "
-                "DIRECTOR'S DECISIONS ask for an audience, crowd or fans may one appear. "
-                "Otherwise leave them out of every prompt, do not even write that "
-                "there is none.")
+                "the framing move with the song. The singer is alone, unless the "
+                "DIRECTOR'S DECISIONS ask for a band, an audience, a crowd or fans. "
+                "Without that, leave them out of every prompt, do not even write that "
+                "there are none. The scene references always show the stage empty of people.")
     if a.startswith("Creative"):
         return ("APPROACH: Creative. Read the whole song as one story; let mood, "
                 "symbolism and imagery leak between verses, favour symbolic and "
@@ -382,6 +382,19 @@ _SUBJECT_MODE_NOTES = {
 }
 
 
+# Who joins the singer of a stage performance.
+_BAND_NOTE = (
+    "The singer, with a small band behind them on the same stage: the same musicians, "
+    "instruments and places in every card, described in the same few words. The singer stays the "
+    "subject of every card. Show the band only wide, or soft and out of focus behind the singer. "
+    "Never frame a musician alone, and never bring hands or drumsticks on an instrument close.")
+_AUDIENCE_NOTE = (
+    "The singer, with an audience in front of the stage. Use it for viewpoints and camera "
+    "movement as well: wide from within the audience over heads and raised hands, from behind "
+    "the singer out over the crowd, along the stage edge as the singer works the front row. The "
+    "crowd's energy follows the song. The singer stays the subject of every card.")
+
+
 def _wants_no_people(subject_mode):
     return str(subject_mode).startswith("No People")
 
@@ -397,12 +410,14 @@ _FOLLOW_SONG_NOTE = (
 
 
 def build_direction(subject="", setting="", style="", visual_style="", motion_style="",
-                    subject_mode="", vary_shots=True, instructions=""):
+                    subject_mode="", vary_shots=True, instructions="", band=False,
+                    audience=False):
     """
     Everything the user decided on the node, as one block for the model.
 
     Empty when nothing was typed or changed, so the model is left to read the
     song freely. The text is also part of the saved result's name.
+    `band` and `audience` say who joins the singer of a stage performance.
     """
     def line(label, text):
         text = str(text or "").strip()
@@ -414,6 +429,8 @@ def build_direction(subject="", setting="", style="", visual_style="", motion_st
         line("Subject (keep every detail given here, add only what is missing)", subject),
         line("Setting (every shot lives in this world)", setting),
         line("Who appears", mode),
+        line("Who is on the stage", _BAND_NOTE) if band else "",
+        line("Who is at the stage", _AUDIENCE_NOTE) if audience else "",
         line("Style of the whole video", style),
         line("Extra look for the still images", visual_style),
         line("Movement and camera in the motion prompts", motion_style),

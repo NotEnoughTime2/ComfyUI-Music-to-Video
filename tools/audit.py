@@ -617,10 +617,11 @@ r_b = gen.generate_prompts(sd, "", "", "", "", "Z-Image",
                            prompt_approach=n.PROMPT_APPROACHES[2], llm_seed=1)
 check("abstract reproducible for same seed",
       r_a["result"][0] == r_b["result"][0])
-check("Solo deck is stage-bound",
-      all(("stage" in c.lower()) or ("perform" in c.lower()) for c in res["Solo"]))
-solo_, old_solo = n.PROMPT_APPROACHES[3], n._OLD_SOLO_APPROACH
-check("the old approach name still loads", gen.VALIDATE_INPUTS(prompt_approach=old_solo) is True)
+check("Stage deck is stage-bound",
+      all(("stage" in c.lower()) or ("perform" in c.lower()) for c in res["Stage"]))
+solo_ = n.PROMPT_APPROACHES[3]
+check("the old approach names still load", all(
+    gen.VALIDATE_INPUTS(prompt_approach=old_) is True for old_ in n._OLD_STAGE_APPROACHES))
 check("an unknown approach is refused", gen.VALIDATE_INPUTS(prompt_approach="Opera") is not True)
 crowd_words = re.compile(r"\bcrowds?\b|audience|\bfans\b|concert|spectator", re.I)
 for look_ in n.MUSIC_LOOKS:
@@ -631,9 +632,30 @@ for look_ in n.MUSIC_LOOKS:
           crowd_words.findall(" ".join(deck_[:3])))
 check("solo tables hold no crowd", not crowd_words.search(json.dumps(
     [n.SOLO_STAGES, n._SOLO_ACTIONS, n._SOLO_LIGHT_ARC, n.MUSIC_WORLDS])))
-check("the old name gives the same deck", gen.generate_prompts(
-    sd, "", "", "", "", "Z-Image", prompt_approach=old_solo)["result"][:3] == gen.generate_prompts(
-    sd, "", "", "", "", "Z-Image", prompt_approach=solo_)["result"][:3])
+def on_stage_(mode, approach=solo_, **kw):
+    got = gen.generate_prompts(sd, "", "", "", "", "Z-Image", prompt_approach=approach,
+                               subject_mode=n.SUBJECT_MODES[mode], **kw)["result"]
+    return got[0] + got[1], json.loads(got[2])
+
+
+for old_ in n._OLD_STAGE_APPROACHES:
+    check("the old name gives the same deck: " + old_[:7],
+          all(on_stage_(m, old_) == on_stage_(m) for m in range(6)))
+band_words = re.compile(r"\bband\b|drum|guitarist", re.I)
+for mode_, crowd_on, band_on in ((0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 1), (4, 1, 0), (5, 0, 0)):
+    text_, plan_ = on_stage_(mode_)
+    name_ = "stage with " + n.SUBJECT_MODES[mode_].split(" ")[0]
+    check(name_ + ": who is in the prompts", (bool(crowd_words.search(text_)),
+          bool(band_words.search(text_))) == (bool(crowd_on), bool(band_on)), text_)
+    check(name_ + ": the singer is on the sheet", plan_["references"][0]["kind"] == "character"
+          and "solo performer" in plan_["references"][0]["prompt"], plan_)
+    check(name_ + ": crowd picture", [r["kind"] for r in plan_["references"]].count("crowd") == crowd_on)
+    check(name_ + ": the places stay empty", not any(
+        crowd_words.search(r["prompt"]) or band_words.search(r["prompt"])
+        for r in plan_["references"] if r["kind"] == "scene"))
+check("no close view of a musician", not re.search(r"drummer|drumstick|\bstrum", on_stage_(3)[0]))
+check("every look has an audience", set(n._STAGE_AUDIENCES) == set(n.SOLO_STAGES)
+      and set(n._AUDIENCE_ACTIONS) == set(n._SOLO_ACTIONS))
 for text_, wish_ in (("concert venue, fans watching the concert", True), ("a roaring crowd", True),
                      ("no band, a big crowd", True), ("not a club but a crowd in a field", True),
                      ("", False), ("no crowd", False), ("a stage without any audience", False),
@@ -790,7 +812,7 @@ for writer_ in n.PROMPT_WRITERS[:1]:
         kinds_ = [r["kind"] for r in plan_["references"]]
         check("no crowd on the sheet unless asked for: " + ap.split(" ")[0],
               "crowd" not in kinds_, kinds_)
-        if n._is_solo(ap):
+        if n._is_stage(ap):
             plan_ = json.loads(gen.generate_prompts(
                 sd, "", "", "", "", "Z-Image", prompt_writer=writer_, prompt_approach=ap,
                 global_prompt_override="concert venue, fans watching the concert")["result"][2])
@@ -907,6 +929,44 @@ check("LLM: an asked-for crowd stands in front of the singer's own stage",
       and kept_refs2[-1]["prompt"].startswith("A stage. A dense"), kept_refs2)
 check("LLM: the singer stays on the sheet when no card uses them",
       kept_refs == ["singer", "stage"], kept_refs)
+# Projects started under an old name, when subject_mode did nothing on a stage.
+shelf_, briefs_ = {}, []
+
+
+class ShelfWriter(StageWriter):
+    def chat(self, system, user, **kw):
+        briefs_.append(user)
+        return super().chat(system, user, **kw)
+
+
+lw._open_writer = lambda *a, **k: ShelfWriter()
+n.resume_cache.load_json = lambda key: shelf_.get(key)
+n.resume_cache.save_json = lambda key, value: shelf_.__setitem__(key, value)
+
+
+def llm_deck(approach, mode, **kw):
+    del briefs_[:]
+    gen.generate_prompts(sd, "", "", "", "", "Z-Image", prompt_writer=n.PROMPT_WRITERS[2],
+                         llm_model="fake", prompt_approach=approach, workflow_prompt=ltx_flow,
+                         subject_mode=n.SUBJECT_MODES[mode], **kw)
+    return "\n".join(briefs_)
+
+
+old_, real_direct = n._OLD_STAGE_APPROACHES[0], lw.build_direction
+lw.build_direction = lambda band=False, audience=False, **kw: real_direct(**kw)
+llm_deck(old_, 3)                               # what the version before saved
+lw.build_direction = real_direct
+check("an old project keeps its prompts", llm_deck(old_, 3) == "")
+check("LLM: the new name writes a band", lw._BAND_NOTE in llm_deck(solo_, 3))
+check("LLM: and keeps it", llm_deck(solo_, 3) == "")
+check("LLM: Crowd adds the audience's viewpoints", lw._AUDIENCE_NOTE in llm_deck(solo_, 4))
+check("LLM: an old name without saved prompts gets the band",
+      lw._BAND_NOTE in llm_deck(old_, 3, llm_seed=5) and llm_deck(old_, 3, llm_seed=5) == "")
+check("LLM: a rerun under an old name is not undone",
+      lw._BAND_NOTE in llm_deck(old_, 3, force_rerun=True) and llm_deck(old_, 3) == "")
+alone_ = llm_deck(solo_, 0)
+check("LLM: Auto stays alone", alone_ and lw._BAND_NOTE not in alone_
+      and lw._AUDIENCE_NOTE not in alone_)
 n.resume_cache.load_json, n.resume_cache.save_json, lw._open_writer = kept_io
 
 # ---- 7. STOP 1: retiming and conflicts -------------------------------------
@@ -942,13 +1002,15 @@ SOLO_, ABSTRACT_ = n.PROMPT_APPROACHES[3], n.PROMPT_APPROACHES[2]
 BAND_, NOBODY_ = n.SUBJECT_MODES[3], n.SUBJECT_MODES[5]
 check("nothing typed, nothing to warn about",
       at_stop()[0] == [] and "CHECK THESE" not in at_stop()[2])
+check("a band or a crowd on a stage is no conflict", not any(
+    at_stop({"prompt_approach": SOLO_, "subject_mode": m})[0] for m in n.SUBJECT_MODES[:5]))
 NOIR = {"style_preset": "Film noir"}
 cases = [
     ("look", {"global_prompt_override": "a concert venue"}, NOIR),
     ("style", {}, dict(NOIR, style_description="bright pastel")),
     ("abstract_look", {"prompt_approach": ABSTRACT_}, NOIR),
     ("abstract_who", {"prompt_approach": ABSTRACT_, "subject": "a drummer"}, {}),
-    ("solo", {"prompt_approach": SOLO_, "subject_mode": BAND_}, {}),
+    ("stage", {"prompt_approach": SOLO_, "subject_mode": NOBODY_}, {}),
     ("who", {"subject_mode": NOBODY_, "subject": "a drummer"}, {}),
     ("places", {"setting": "a quiet beach"}, {}),
     ("sound", {"setting": "a quiet beach"}, {}),

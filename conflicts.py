@@ -57,7 +57,8 @@ def _walk(settings, answers):
         s.update(next(changes for name, _label, changes in options if name == answer))
 
     by_llm = not str(s["prompt_writer"]).startswith("rule tables")
-    solo = lambda: str(s["prompt_approach"]).startswith(("Solo performance", "Concert"))
+    on_stage = lambda: str(s["prompt_approach"]).startswith(
+        ("Stage performance", "Solo performance", "Concert"))
     abstract = lambda: str(s["prompt_approach"]).startswith("Abstract")
     preset = s["style_preset"]
     named = "" if str(preset).startswith(AUTO_LOOK) else preset
@@ -122,13 +123,14 @@ def _walk(settings, answers):
 
     mode = str(s["subject_mode"])
     group = mode.startswith(("Band", "Crowd", "No People"))
-    if solo() and group:
-        ask("solo", f"Solo performance and subject_mode '{mode}'",
-            "Solo performance wins. The video shows one singer.",
-            ("solo", "Solo performance, one singer", {}),
+    # Band and Crowd agree with a stage: they join the singer there.
+    if on_stage() and mode.startswith("No People"):
+        ask("stage", f"Stage performance and subject_mode '{mode}'",
+            "Stage performance wins. The video shows a singer.",
+            ("stage", "Stage performance, with a singer", {}),
             ("mode", f"'{mode}', with the Creative approach", {"prompt_approach": CREATIVE}))
 
-    if group and not solo() and not abstract() and s["subject"]:
+    if group and not on_stage() and not abstract() and s["subject"]:
         use_mode = ("mode", f"'{mode}', without your subject", {"subject": ""})
         use_subject = ("subject", "your subject, with subject_mode on Auto",
                        {"subject_mode": ANYONE})
@@ -143,7 +145,7 @@ def _walk(settings, answers):
             ask("who", title, "Your subject wins in every picture.",
                 ("subject", "your subject", {}), use_mode)
 
-    if not by_llm and s["setting"] and s["lyric_places"] and not solo() and not abstract():
+    if not by_llm and s["setting"] and s["lyric_places"] and not on_stage() and not abstract():
         ask("places", "Your setting and the places in the lyrics",
             "The video visits both: " + ", ".join(s["lyric_places"]) + " as well as yours.",
             ("both", "both", {}), ("setting", "only your setting", {"only_setting": True}))
