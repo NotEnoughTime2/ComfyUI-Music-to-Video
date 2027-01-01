@@ -157,8 +157,11 @@ def finish(prompt, seconds, ends=True):
         prompt = re.sub(r"<?\bPicture 1\b>?", "<Picture 1>", _without_ending(prompt))
         return ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from "
                 f"[Shot 1]) is fully referenced.\n\n{prompt}")
+    # A prompt edited by hand can have more shots; the end picture closes the last one.
+    shots = re.findall(r"\[Shot\s*(\d+)\]", prompt, flags=re.I)
+    last = max(map(int, shots), default=1)
     return ("How the reference pictures align with the target video \u2014 Picture 1 (from Shot 1) "
-            "aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns "
+            f"aligns with the 0.00-second mark of the target video; Picture 2 (from Shot {last}) aligns "
             f"with the {float(seconds):.2f}-second mark of the target video.\n\n{prompt}")
 
 

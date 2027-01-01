@@ -1376,6 +1376,13 @@ try:
         "composition settle into those established by Picture 2.\n\noverall_soundscape: Wind.", 6,
         ends=False).split("\n\n", 1)[1] == "integrated_multimodal_description: [Shot 1] The camera "
         "pushes in until his face fills the frame.\n\noverall_soundscape: Wind.")
+    shots_ = lambda text: n.h3_prompt.finish(f"integrated_multimodal_description: {text}", 6)
+    check("end picture: it belongs to the last shot, and to Shot 1 in a single shot",
+          "Picture 2 (from Shot 1) aligns with the 6.00" in shots_("[Shot 1] She waits.")
+          and "Picture 2 (from Shot 1)" in shots_("She waits.")
+          and all("Picture 1 (from Shot 1)" in shots_(t) and "Picture 2 (from Shot 3)" in shots_(t)
+                  for t in ("[Shot 1] A. [Shot 2] B. [Shot 3] At 00:04.000, the camera cuts to C.",
+                            "[Shot 1] A. [shot 2] B. [Shot 3] C, as in [Shot 1].")))
     finish_(redo_clip("free", seamless_chain=False))
     turn(1, "keep", 3)
     check("clip editor: a clean cut starts on its own card", of_(1)["cut"] and of_(0)["nextCut"]
