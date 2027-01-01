@@ -63,7 +63,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import card_edits, conflicts, h3_prompt, model_files, resume_cache
+from . import card_edits, characters, conflicts, h3_prompt, model_files, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -3131,6 +3131,18 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                "for LTX, so choose MiniMax H3 yourself in a Part 1 workflow. "
                                "The cards stay the same either way.",
                 }),
+                "character_look": ("STRING", {
+                    "multiline": True,
+                    "default": "",
+                    "placeholder": "Empty = the model decides. Or e.g. 'clean-shaven, eyes set wide "
+                                   "apart, ears stick out slightly'.",
+                    "tooltip": "What the people look like. The same words go into every card, the "
+                               "reference sheet and the MiniMax H3 prompts. The list at STOP 1 shows "
+                               "what the model chose. To change one line of it, type that line here, "
+                               "e.g. 'hair: short grey curls', and queue again: the shots are not "
+                               "rewritten. Empty it for a song about somebody else. Only for the LLM "
+                               "writers, not with SDXL, the Abstract approach, Crowd or No People.",
+                }),
             },
             "hidden": {"workflow_prompt": "PROMPT"},
         }
@@ -3159,7 +3171,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                          prompt_writer=PROMPT_WRITERS[0], llm_model="",
                          llm_seed=0, llm_temperature=0.85,
                          llm_server=DEFAULT_LLM_SERVER, llm_instructions="",
-                         video_model=VIDEO_MODEL_AUTO, workflow_prompt=None):
+                         video_model=VIDEO_MODEL_AUTO, character_look="", workflow_prompt=None):
         data = json.loads(storyboard_data)
         # Conflicts between these boxes and STOP 1, settled the way the user answered there.
         # Without an answer nothing changes, so prompts that were saved before still count.
@@ -3187,6 +3199,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         use_server = str(prompt_writer).startswith("model server")
         use_llm = use_server or str(prompt_writer).startswith("local LLM")
         cache_key = None
+        written = None              # the people and the shots, when the looks are fixed
+        edited = False              # they are saved, but character_look changed since
+        character_look = (character_look or "").strip()
         direction = ""
         on_stage = _is_stage(prompt_approach)
         # There is always a singer; subject_mode decides who joins them. The user's own
@@ -3215,6 +3230,11 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     instructions=llm_instructions, **company)
 
             direction = direct(band=with_band, audience=with_crowd)
+            # An abstract figure is a form and a crowd has no face. SDXL reads too little of
+            # a prompt for a description and a scene.
+            fixed_looks = (image_generator_model in PROSE_MODELS
+                           and not prompt_approach.startswith("Abstract")
+                           and not llm_subject_mode.startswith(("Crowd", "No People")))
 
             # Approving the timeline does not change it, so 'approved' stays out of
             # the key: the prompts read while paused are the ones that get rendered.
@@ -3251,6 +3271,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 so choosing H3 for cards that already exist does not redo the cards."""
                 if not for_h3:
                     return tuple(result)
+                cast = written["cast"] if written else None
                 h3_key = resume_cache.make_key("h3_motions", prompts=cache_key)
                 motions = h3_motions or (None if force_rerun else resume_cache.load_json(h3_key))
                 if not motions:
@@ -3259,10 +3280,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                 "MiniMax H3's format. The cards stay as they are.")
                     try:
                         motions = rewrite_motions_for_h3(
-                            storyboard_data, json.loads(result[0]), json.loads(result[1]),
+                            storyboard_data,
+                            [shot["card"] for shot in written["shots"]] if cast
+                            else json.loads(result[0]), json.loads(result[1]),
                             llm_model, seed=llm_seed, temperature=llm_temperature,
                             server=llm_server if use_server else None, direction=direction,
-                            references=json.loads(result[2]).get("references"))
+                            references=json.loads(result[2]).get("references"), cast=cast)
                     except Exception as exc:
                         if use_server:
                             raise
@@ -3270,6 +3293,10 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                     "motion prompts are used, put into H3's format as they are.")
                         return tuple(result)
                 resume_cache.save_json(h3_key, motions)
+                if cast:            # saved without the descriptions, which can still change
+                    from .llm_writer import motions_with_people
+                    motions = motions_with_people(motions, written["shots"], characters.edit_cast(
+                        cast, character_look, written["told"]))
                 return (result[0], json.dumps(motions, indent=2), *result[2:])
 
             kept = None if force_rerun else resume_cache.load_json(cache_key)
@@ -3281,11 +3308,27 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     if kept:
                         resume_cache.save_json(cache_key, kept)
                         break
+            looks_key = resume_cache.make_key("looks", prompts=cache_key)
             if kept:
+                written = resume_cache.load_json(looks_key)
+                if not (written or {}).get("cast"):
+                    written = None
+            # Another description goes into the shots that are there already.
+            if kept and written and character_look != written["told"]:
+                edited = True
+                _safe_print("[StoryboardPromptGenerator] The shots stay as they are; only the "
+                            "description of the people changes.")
+            elif kept:
                 _safe_print("[StoryboardPromptGenerator] These prompts were already written for this "
                             "timeline - using the saved result. Turn on 'RERUN this step' or "
                             "change llm_seed for a new reading.")
                 kept = [*kept[:3], _count_from_one(kept[3]), *kept[4:]]
+                if character_look and not written and fixed_looks:
+                    note = ("character_look is NOT used: these prompts have no separate description "
+                            "of the people. Turn on 'RERUN this step' or change llm_seed to write "
+                            "new ones.")
+                    _safe_print("[StoryboardPromptGenerator] " + note)
+                    kept[3] = f"{note}\n\n{kept[3]}"
                 return {"ui": {"text": (kept[3],)}, "result": for_video_model(kept)}
 
         segments = data.get("segments", [])
@@ -3302,7 +3345,13 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         # The local model reads the song and decides WHO, WHERE and every shot
         # in one go - subject, setting and references included, because they
         # only stay consistent if one reading produces all of them.
-        if use_llm:
+        if written:
+            card_prompts, animation_prompts, references, ref_assignment, subject, setting = (
+                written[k] for k in ("cards", "motions", "references", "assignment", "subject",
+                                     "setting"))
+            subject_source = setting_source = f"written by {llm_model}"
+            writer_used = f"local LLM ({llm_model})"
+        elif use_llm:
             try:
                 from .llm_writer import write_storyboard
                 card_prompts, animation_prompts, plan, reading = write_storyboard(
@@ -3310,7 +3359,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     temperature=llm_temperature, approach=prompt_approach,
                     server=llm_server if use_server else None,
                     direction=direction, no_people=_wants_no_people(llm_subject_mode),
-                    follow_song=follow_song, h3=for_h3)
+                    follow_song=follow_song, h3=for_h3, fixed_looks=fixed_looks,
+                    character_look=character_look)
                 h3_motions = reading.get("h3_motions")
                 references, ref_assignment = plan["references"], plan["assignment"]
                 subject_source, setting_source = (
@@ -3318,6 +3368,12 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     else f"written by {llm_model}" for typed in (subject, setting))
                 subject, setting = reading["subject"], reading["setting"]
                 writer_used = f"local LLM ({llm_model})"
+                fresh = {"told": character_look, "cast": reading["cast"],
+                         "shots": reading.get("shots"), "cards": card_prompts,
+                         "motions": animation_prompts, "references": references,
+                         "assignment": ref_assignment, "subject": subject, "setting": setting}
+                resume_cache.save_json(looks_key, fresh)
+                written = fresh if fresh["cast"] else None
             except Exception as exc:
                 # Someone who picked a server wants that model. Carrying on with
                 # the tables would spend a whole card render on the wrong prompts.
@@ -3415,6 +3471,16 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                                          music=music, subject_mode=subject_mode)
                 )
 
+        cast = []
+        if written:
+            from .llm_writer import cards_with_people
+            cast = characters.edit_cast(written["cast"], character_look, written["told"])
+            card_prompts = cards_with_people(written["shots"], cast)
+            # The sheet is drawn from the same words, so picture and text agree.
+            main = next((r for r in references if r["kind"] == "character"), None)
+            references = [dict(r, prompt=characters.describe(cast[0])) if r is main else r
+                          for r in references]
+
         if with_crowd:
             by_llm = writer_used != "rule tables"
             references = _with_crowd(references, setting, global_prompt, by_llm)
@@ -3460,7 +3526,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                             "so that is what was kept.")
 
         story_text = _story_sheet(story, segments)
-        sheet = ((story_text + "\n\n" if story_text else "")
+        sheet = ((characters.sheet(cast) + "\n\n" if cast else "")
+                 + (story_text + "\n\n" if story_text else "")
                  + _reference_sheet(references, ref_assignment, card_count) + "\n\n"
                  + _card_sheet(segments, card_count, card_prompts,
                             [(direction or "nothing typed on this node - the model decided")
@@ -3482,7 +3549,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                   json.dumps(animation_prompts, indent=2),
                   json.dumps(reference_plan, indent=2), sheet, card_count)
         if writer_used.startswith("local LLM"):     # never keep the fallback
-            resume_cache.save_json(cache_key, result)
+            if not edited:          # the saved set keeps the description it was written with
+                resume_cache.save_json(cache_key, result)
             result = for_video_model(result, h3_motions)
         return {"ui": {"text": (sheet,)}, "result": result}
 

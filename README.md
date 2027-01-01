@@ -60,6 +60,9 @@ adapted to run on AMD GPUs with ROCm.
   follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
 - **Camera position in every card:** the LLM now says where the camera and the person are, so
   fewer cards show the person on the wrong side of a window.
+- **[The same person in every card](#what-the-people-look-like):** the LLM describes each person
+  once, down to the eyes and ears, and those words go into every card, the reference sheet and the
+  MiniMax H3 prompts. You can change them at STOP 1 without rewriting the shots.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
   prompt node, now reach the LLM.
 
@@ -349,8 +352,39 @@ it looks through and where the person is, because the image model guesses whatev
 Projects that already have prompts keep them. To write new ones, turn on *RERUN this step* or
 change `llm_seed`.
 
-**Telling the model what to do.** Type free instructions into `llm_instructions`, the last
-box on the node: *one clear viewpoint per shot*, *no rain*, *she never smiles*. Whatever you
+#### What the people look like
+
+The image model draws each card without seeing the others, so the model that writes the prompts
+first describes each person once: face shape, eyes, ears, facial hair, hair, build and clothes. The
+same words then go into every card that shows them, the character's reference sheet and the
+MiniMax H3 motion prompts. A card only gets what its viewpoint shows, so a shot from behind does
+not mention the eyes. The clothes change only when the story changes them, from one card on.
+
+The CHARACTERS list at the top of the card sheet shows all of it while STOP 1 is paused. To change
+it, type into `character_look`, the last box on the prompt node, and queue again. The shots are not
+rewritten, and lines you leave out stay as they are:
+
+```
+face: long oval face, grey-green eyes set wide apart, ears that stick out slightly, clean-shaven
+upper from card 15: light grey henley shirt
+the bartender
+hair: short white hair
+```
+
+Lines before a name are about the main person. Text without a label, such as *a scar on the chin*,
+is added to the face. You can also fill the box before the first queue, in your own words, and the
+model builds on it. Say what is there rather than what is not: *clean-shaven* works better than
+*no beard*. Empty the box for a song about somebody else.
+
+This needs one of the LLM writers, and does not apply to SDXL, the Abstract approach, Crowd or No
+People. Projects that already have prompts keep them, and there the box does nothing until you turn
+on *RERUN this step* or change `llm_seed`. In a project with clips, new card prompts are refused:
+set `project` on the save node to `<< new project >>` first.
+
+#### Telling the model what to do
+
+Type free instructions into `llm_instructions`
+on the node: *one clear viewpoint per shot*, *no rain*, *she never smiles*. Whatever you
 type into `subject`, `setting`, `visual_style`, `motion_style` or `global_prompt_override`
 also reaches the model, as do `subject_mode`, `vary_shots` and a style preset or description
 chosen at STOP 1 (with the *Auto* preset the model picks the look from the sound). They

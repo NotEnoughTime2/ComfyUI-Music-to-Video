@@ -32,7 +32,7 @@ import sys
 
 import torch
 
-from . import h3_prompt
+from . import characters, h3_prompt
 
 try:
     import folder_paths
@@ -325,6 +325,39 @@ Rules for references:
 """
 
 
+_CAST_RULES = """
+The JSON object also needs "cast", the people the video follows:
+
+"cast": [
+  {"name": "what every shot calls this person: 'the driver', 'the young woman'. A role or
+            age, never clothes or hair",
+   "who": "sex, age and skin: 'a fair-skinned man in his early forties'",
+   "face": "face shape; eyes: colour, shape, and set wide apart or close together;
+            eyebrows; nose; mouth; ears: small, large, close to the head or sticking out;
+            clean-shaven or the exact beard; one mark such as a scar, freckles or a dimple",
+   "hair": "colour, length, cut, texture and parting",
+   "build": "height, frame and posture",
+   "upper": "everything worn above the waist, with colour, material, cut and wear; also
+             hats, glasses and jewellery",
+   "lower": "trousers or skirt, and shoes",
+   "changes": [{"from_card": <number>, "upper": "...", "lower": "..."}]}
+]
+
+Rules for the cast:
+- The main figure comes first and is the subject. Add others only when they return in
+  several shots, four people at most. A crowd does not belong here.
+- These words are copied into every picture. Another artist must draw the same face from
+  them alone, so choose definite, visible features: "a long oval face, grey-green eyes set
+  wide apart, a slightly crooked nose, ears that stick out a little, clean-shaven". Never
+  "handsome", "expressive" or "ordinary".
+- Write noun phrases without a full stop, and not the name.
+- Say what is there, not what is missing: "clean-shaven", not "no beard".
+- "changes" is normally []. The clothes stay the same for the whole video. Add a change
+  only when the story itself makes the person change clothes, with the first card that
+  shows it. Taking a jacket off is a change too.
+"""
+
+
 def _approach_note(approach):
     """The user's chosen prompt approach, as a directive both stages obey."""
     a = str(approach or "")
@@ -497,7 +530,8 @@ def _song_brief(data, max_segments=60):
     return "\n".join(lines)
 
 
-def _validate_stage_a(obj, no_people=False):
+def _validate_stage_a(obj, no_people=False, card_count=0, strict_cast=False):
+    """`card_count` is given when the writer was also asked for a cast."""
     if not isinstance(obj, dict):
         raise ValueError("stage A did not return an object")
 
@@ -505,6 +539,8 @@ def _validate_stage_a(obj, no_people=False):
     setting = _clean(obj.get("setting"), 400)
     if not subject or not setting:
         raise ValueError("stage A returned no subject or no setting")
+
+    cast = characters.read_cast(obj.get("cast"), card_count, strict_cast) if card_count else []
 
     references = []
     seen = set()
@@ -539,6 +575,7 @@ def _validate_stage_a(obj, no_people=False):
                               "name": "main character", "prompt": subject})
 
     return {
+        "cast": cast,
         "subject": subject,
         "setting": setting,
         "style": _clean(obj.get("style"), 300),
@@ -611,8 +648,23 @@ _FOLLOW_SONG_RULE = """Choose the framing from the
             song, as the director's Framing decision says."""
 
 
-def _stage_b_system(follow_song=False):
-    return _STAGE_B_SYSTEM.replace(_VARY_RULE, _FOLLOW_SONG_RULE) if follow_song else _STAGE_B_SYSTEM
+_SAME_PERSON_RULE = "- The subject must be recognisably the same person in every card.\n"
+_PEOPLE_RULES = """- Every entry also has "people": who from PEOPLE is in the picture, and how they are
+  seen, e.g. {"the driver": "face"}. Use {} when nobody is. The choices are:
+    "face"  : close, the face is visible, the legs are not
+    "body"  : the face and most of the body are visible
+    "back"  : seen from behind or as a silhouette, the face is hidden
+    "hands" : only hands, arms or another small part
+- Call each person exactly by their name in PEOPLE, in the view and in the card. Never
+  describe their face, hair, build or clothes: that description is added for you, the same
+  every time. Write their pose, action and expression.
+- A garment somebody is wearing cannot also lie or hang somewhere in the picture.
+"""
+
+
+def _stage_b_system(follow_song=False, cast=None):
+    text = _STAGE_B_SYSTEM.replace(_VARY_RULE, _FOLLOW_SONG_RULE) if follow_song else _STAGE_B_SYSTEM
+    return text.replace(_SAME_PERSON_RULE, _PEOPLE_RULES) if cast else text
 
 
 def _song_shape(segments):
@@ -644,6 +696,7 @@ def _plan_summary(plan, follow_song=False):
             f"  mood    : {plan['mood']}\n"
             f"  motifs  : {imagery}\n"
             f"REFERENCES\n{ref_lines}\n"
+            + (characters.brief(plan["cast"]) + "\n" if plan.get("cast") else "") +
             f"Write the plan's style into EVERY card prompt so the whole deck "
             f"renders as one film"
             + (", and let the song decide the framing." if follow_song else
@@ -674,7 +727,7 @@ def _join_view(view, card):
     return _clean(view + ("" if view[-1] in ".!?" else ".") + " " + card, 1100)
 
 
-def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False):
+def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False, cast=None):
     """Map the reply back onto segment indices, keeping only usable entries.
     `strict` also asks for the camera position of every card."""
     if isinstance(obj, dict):
@@ -693,7 +746,8 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False):
         view = _clean(raw.get("view"), 400)
         if strict and not view:
             raise ValueError("a card does not say where the camera is")
-        card = _join_view(view, card)
+        people = characters.read_people(raw.get("people"), cast, strict) if cast else None
+        text, card = card, _join_view(view, card)
 
         # Trust the stated number when it is one we asked for; small models
         # sometimes renumber the batch, so fall back to arrival order.
@@ -710,11 +764,33 @@ def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False):
         if ref_id not in valid_ref_ids:
             ref_id = None
         out[idx] = {"card": card, "motion": motion, "reference_id": ref_id}
+        if cast:
+            repeated = card == text         # the model wrote the view into the card itself
+            out[idx].update(view="" if repeated else view, text=text, people=people)
 
     missing = [i for i in expected_indices if i not in out]
     if missing:
         raise ValueError(f"no usable entry for clip(s) {[i + 1 for i in missing]}")
     return out
+
+
+def cards_with_people(shots, cast):
+    """Every card prompt: the view, then who is in it, then what happens."""
+    cards = []
+    for i, shot in enumerate(shots):
+        view = shot["view"]
+        if view and view[-1] not in ".!?":
+            view += "."
+        cards.append(" ".join(filter(None, (
+            view, characters.card_people(shot, cast, i + 1), shot["text"]))))
+    return cards
+
+
+def motions_with_people(motions, shots, cast):
+    """Stage C's prompts with the words the cards use for the same people."""
+    return [characters.into_clip(motion, characters.clip_people(
+                shots[i], shots[min(i + 1, len(shots) - 1)], cast, i + 1))
+            for i, motion in enumerate(motions)]
 
 
 # --------------------------------------------------------------------------
@@ -778,11 +854,30 @@ How to write "description":
 """
 
 
-def _h3_brief(positions, segments, cards, references=None):
+_INTRODUCE_RULE = _STAGE_C_SYSTEM[_STAGE_C_SYSTEM.index("- Introduce each person"):
+                                  _STAGE_C_SYSTEM.index("- No tags such as")]
+_NAME_RULE = """- Call each person exactly by their name in PEOPLE, already in the first sentence, never
+  "the subject". Do not describe their face, hair, build or clothes: that description is
+  added for you. Only when somebody's clothes change between the two pictures, say what
+  they wear at the start and show the change.
+- What is not named can change during the clip, so name the key objects with their details.
+"""
+
+
+def _stage_c_system(cast=None):
+    return _STAGE_C_SYSTEM.replace(_INTRODUCE_RULE, _NAME_RULE) if cast else _STAGE_C_SYSTEM
+
+
+def _h3_brief(positions, segments, cards, references=None, cast=None):
     lines = []
+    if cast:
+        # The cast says it better than the picture their reference sheet is made from.
+        references = [ref for ref in references or [] if ref["kind"] != "character"]
     if references:
         lines = ["SUBJECTS (they look the same in every clip)"] + [
             f"  {ref['kind']}: {ref['name']} - {_clean(ref['prompt'], 400)}" for ref in references]
+    if cast:
+        lines.append(characters.brief(cast))
     lines.append("CLIPS")
     for i in positions:
         seg = segments[i]
@@ -835,19 +930,19 @@ def _validate_stage_c(obj, positions, strict):
 
 
 def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
-                     references=None):
+                     references=None, cast=None):
     """One MiniMax H3 prompt per segment, from a writer that is already loaded."""
     segments = [dict(seg, _idea=ideas[i] if i < len(ideas) else "")
                 for i, seg in enumerate(segments)]
     prompts = []
     for start in range(0, len(segments), H3_BATCH_SIZE):
         positions = list(range(start, min(start + H3_BATCH_SIZE, len(segments))))
-        user = _h3_brief(positions, segments, cards, references)
+        user = _h3_brief(positions, segments, cards, references, cast)
         if direction:
             user += "\n\n" + direction
         got = None
         for attempt in range(2):
-            reply = writer.chat(_STAGE_C_SYSTEM, user,
+            reply = writer.chat(_stage_c_system(cast), user,
                                 max_new_tokens=450 * len(positions) + 200,
                                 seed_offset=5000 + start + attempt)
             try:
@@ -877,19 +972,21 @@ def _open_writer(model_name, seed, temperature, max_new_tokens=1600, server=None
 
 
 def rewrite_motions_for_h3(storyboard_data, cards, ideas, model_name, seed=0,
-                           temperature=0.85, server=None, direction="", references=None):
+                           temperature=0.85, server=None, direction="", references=None,
+                           cast=None):
     """Stage C on its own, for cards that were written earlier."""
     data = json.loads(storyboard_data)
     with _open_writer(model_name, seed, temperature, server=server) as writer:
         return write_h3_motions(writer, data.get("segments") or [], cards, ideas,
-                                data.get("music"), direction, references)
+                                data.get("music"), direction, references, cast)
 
 
 # --------------------------------------------------------------------------
 
 def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                      max_new_tokens=1600, batch_size=BATCH_SIZE, approach="", server=None,
-                     direction="", no_people=False, follow_song=False, h3=False):
+                     direction="", no_people=False, follow_song=False, h3=False,
+                     fixed_looks=False, character_look=""):
     """
     Plan a whole music video with a local instruct model.
 
@@ -903,6 +1000,11 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
     of the rule that neighbouring cards must differ. `h3` also writes the motion
     prompts for MiniMax H3, into plan["h3_motions"]; that is None when they failed,
     so the cards are not lost with them.
+
+    With `fixed_looks` the model describes each person once, in plan["cast"], and the
+    shots only name them. plan["shots"] then has the parts cards_with_people() and
+    motions_with_people() put together; the returned cards and the H3 motions are still
+    without the descriptions. `character_look` is what the user wants them to look like.
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -920,12 +1022,19 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         if direction:
             brief += "\n\n" + direction
             _safe_print(f"[LLMWriter] Following {direction}")
+        if fixed_looks and character_look.strip():
+            brief += ("\n\nTHE DIRECTOR DESCRIBED THE CAST\nUse every detail below in the "
+                      "\"cast\" and add only what is missing. Lines without a name are about "
+                      "the main figure.\n" + character_look.strip())
         plan = None
         for attempt in range(2):
-            reply = writer.chat(_STAGE_A_SYSTEM, brief, max_new_tokens=1200,
+            reply = writer.chat(_STAGE_A_SYSTEM + (_CAST_RULES if fixed_looks else ""), brief,
+                                max_new_tokens=2000 if fixed_looks else 1200,
                                 seed_offset=attempt)
             try:
-                plan = _validate_stage_a(extract_json(reply), no_people)
+                plan = _validate_stage_a(extract_json(reply), no_people,
+                                         card_count if fixed_looks else 0,
+                                         strict_cast=fixed_looks and attempt == 0)
                 break
             except Exception as exc:
                 _safe_print(f"[LLMWriter] Stage A attempt {attempt + 1} unusable ({exc}).")
@@ -936,6 +1045,10 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         _safe_print(f"[LLMWriter] Setting : {plan['setting'][:110]}")
         _safe_print(f"[LLMWriter] {len(plan['references'])} reference(s): "
                     + ", ".join(f"{r['id']}({r['kind']})" for r in plan["references"]))
+
+        cast = plan["cast"]
+        for person in cast:
+            _safe_print(f"[LLMWriter] {characters.describe(person)}")
 
         # --- stage B -------------------------------------------------------
         plan_text = _plan_summary(plan, follow_song)
@@ -972,12 +1085,12 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
 
             got = None
             for attempt in range(2):
-                reply = writer.chat(_stage_b_system(follow_song), user,
+                reply = writer.chat(_stage_b_system(follow_song, cast), user,
                                     max_new_tokens=320 * len(batch) + 200,
                                     seed_offset=1000 + start + attempt)
                 try:
                     got = _validate_stage_b(extract_json(reply), indices, valid_ref_ids,
-                                            strict=attempt == 0)
+                                            strict=attempt == 0, cast=cast)
                     break
                 except Exception as exc:
                     _safe_print(f"[LLMWriter] Cards {indices[0] + 1}-{indices[-1] + 1} "
@@ -995,7 +1108,7 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
                 plan["h3_motions"] = write_h3_motions(
                     writer, segments, [shots[i]["card"] for i in range(card_count)],
                     [shots[i]["motion"] for i in range(len(segments))],
-                    data.get("music"), direction, plan["references"])
+                    data.get("music"), direction, plan["references"], cast)
             except (RuntimeError, KeyError) as exc:
                 plan["h3_motions"] = None
                 _safe_print(f"[LLMWriter] The MiniMax H3 prompts were not written: {exc}")
@@ -1013,6 +1126,9 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
         card_prompts.append(card)
         assignment[str(i)] = source.get("reference_id") or character_id
 
+    if cast:
+        plan["shots"] = [{k: shots[i][k] for k in ("view", "text", "card", "people")}
+                         for i in range(card_count)]
     for seg in segments:
         idx = int(seg.get("segment_index", 0))
         animation_prompts.append(shots[idx]["motion"])

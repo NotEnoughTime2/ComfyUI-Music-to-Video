@@ -332,7 +332,8 @@
         0.85,
         "http://127.0.0.1:8888",
         "",
-        "auto (from this workflow)"
+        "auto (from this workflow)",
+        ""
       ],
       "title": "2. BUILD ALL PROMPTS from the song  (fields below are OPTIONAL overrides)"
     },

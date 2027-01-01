@@ -232,8 +232,8 @@
         520
       ],
       "size": [
-        480,
-        720
+        560,
+        804
       ],
       "flags": {},
       "order": 7,
@@ -301,7 +301,8 @@
         0.85,
         "http://127.0.0.1:8888",
         "",
-        "MiniMax H3"
+        "MiniMax H3",
+        ""
       ],
       "title": "2. BUILD ALL PROMPTS from the song  (fields below are OPTIONAL overrides)"
     },
@@ -309,11 +310,11 @@
       "id": 8,
       "type": "PreviewAny",
       "pos": [
-        1620,
+        1690,
         520
       ],
       "size": [
-        720,
+        650,
         1080
       ],
       "flags": {},
@@ -344,7 +345,7 @@
       "type": "StoryboardProjectSave",
       "pos": [
         1100,
-        1280
+        1370
       ],
       "size": [
         480,
@@ -413,11 +414,11 @@
       "id": 10,
       "type": "MarkdownNote",
       "pos": [
-        1620,
+        1690,
         1650
       ],
       "size": [
-        720,
+        650,
         440
       ],
       "flags": {},

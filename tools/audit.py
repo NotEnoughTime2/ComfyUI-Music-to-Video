@@ -878,7 +878,7 @@ class FakeWriter:
     def chat(self, system, user, max_new_tokens=0, seed_offset=0):
         FakeWriter.calls += 1
         ids = [int(x) for x in re.findall(r"segment_index (\d+)", user)]
-        if system == lw._STAGE_A_SYSTEM:
+        if system.startswith(lw._STAGE_A_SYSTEM):
             return json.dumps({"subject": "a woman", "setting": "a pier"})
         if system != lw._STAGE_C_SYSTEM:
             return json.dumps([{"segment_index": i, "view": "CARD%d" % i, "card": "Rain.",
@@ -917,13 +917,14 @@ check("LLM: H3 pass is told what the subjects look like", FakeWriter.subjects)
 check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))
 check("LLM: LTX is still served its own", ask(ltx_flow)[1:] == (ltx_moves, 0))
 fresh = ask(h3_flow, llm_seed=1)
-check("LLM: a new set for H3 is written in one session", fresh[2] == 4 and all(map(h3_shaped, fresh[1])), fresh[2])
+# One call more than the passes: this writer describes nobody, so it is asked once again.
+check("LLM: a new set for H3 is written in one session", fresh[2] == 5 and all(map(h3_shaped, fresh[1])), fresh[2])
 
 
 class StageWriter(FakeWriter):
     """Builds every card on the stage and none on the singer."""
     def chat(self, system, user, **kw):
-        if system == lw._STAGE_A_SYSTEM:
+        if system.startswith(lw._STAGE_A_SYSTEM):
             return json.dumps({"subject": "a woman", "setting": "a stage", "references": [
                 {"id": "singer", "kind": "character", "name": "Singer", "prompt": "A woman."},
                 {"id": "stage", "kind": "scene", "name": "Stage", "prompt": "A stage."},
@@ -970,6 +971,82 @@ def llm_deck(approach, mode, **kw):
     return "\n".join(briefs_)
 
 
+# One description per person, repeated in every prompt.
+ch = importlib.import_module(os.path.basename(PACK) + ".characters")
+DRIVER = {"name": "The Driver", "who": "a fair-skinned man in his early forties",
+          "face": "a long oval face, grey-green eyes set wide apart, ears that stick out a little, clean-shaven",
+          "hair": "short brown hair", "build": "a tall lean build", "upper": "a brown leather jacket",
+          "lower": "blue jeans", "changes": [{"from_card": 3, "upper": "a grey henley shirt"}]}
+SEEN_ = {1: {"the driver": "face"}, 2: {"driver": "back"}, 3: {"the driver": "body"}, 4: {}}
+looks_calls = []
+
+
+class CastWriter(FakeWriter):
+    def chat(self, system, user, **kw):
+        looks_calls.append((system, user))
+        ids = [int(x) for x in re.findall(r"segment_index (\d+)", user)]
+        if system.startswith(lw._STAGE_A_SYSTEM):
+            return json.dumps({"subject": "a driver", "setting": "a road", "cast": [DRIVER], "references": [
+                {"id": "man", "kind": "character", "name": "Driver", "prompt": "Some man."}]})
+        if system.startswith("You write video prompts"):
+            return json.dumps([{"segment_index": i, "soundscape": "Wind.", "description":
+                "Live-action, a close-up begins on Picture 1 with the driver at the wheel. The camera "
+                "pans left at slow speed to Picture 2."} for i in ids])
+        return json.dumps([{"segment_index": i, "view": "VIEW%d" % i, "card": "The driver waits.",
+                            "motion": "m", "people": SEEN_[i], "reference_id": "man"} for i in ids])
+
+
+lw._open_writer = lambda *a, **k: CastWriter()
+
+
+def looks(typed="", model="Z-Image", **kw):
+    del looks_calls[:]
+    out = gen.generate_prompts(sd, "", "", "", "", model, prompt_writer=n.PROMPT_WRITERS[2],
+                               llm_model="cast", character_look=typed, **{"workflow_prompt": h3_flow, **kw})["result"]
+    return json.loads(out[0]), json.loads(out[1]), json.loads(out[2])["references"], out[3], len(looks_calls)
+
+
+cards_, clips_, refs_, sheet_, calls_ = looks()
+FACE_ = "grey-green eyes set wide apart"
+check("looks: face card", cards_[0].startswith("VIEW1. The driver is a fair-skinned man in his early forties, "
+      "with a long oval face") and FACE_ in cards_[0] and "jeans" not in cards_[0]
+      and "jacket. The driver waits." in cards_[0], cards_[0])
+check("looks: no eyes from behind", "eyes" not in cards_[1] and "tall lean build" in cards_[1]
+      and "leather jacket" in cards_[1], cards_[1])
+check("looks: the story changes the clothes from one card on", "henley" in cards_[2]
+      and "leather" not in cards_[2] and "henley" not in cards_[0] + cards_[1], cards_[2])
+check("looks: nobody is described on an empty card", "forties" not in cards_[3], cards_[3])
+check("looks: the sheet is drawn from the same words", FACE_ in refs_[0]["prompt"]
+      and "leather jacket and blue jeans" in refs_[0]["prompt"], refs_)
+check("looks: H3 gets them after its opening sentence", all(h3_shaped(m) for m in clips_)
+      and "at the wheel. The driver is a fair" in clips_[0] and FACE_ in clips_[0], clips_[0])
+check("looks: clothes that change inside a clip are not fixed there",
+      "wearing blue jeans" in clips_[1] and "leather" not in clips_[1], clips_[1])
+check("looks: the list shows every line", "hair: short brown hair" in sheet_
+      and "upper from card 3: a grey henley shirt" in sheet_, sheet_[:900])
+check("looks: saved", looks()[4] == 0 and looks()[0] == cards_)
+new_ = looks("face: a round face\na scar on the chin\nupper from card 2: a red coat")
+check("looks: an edit asks the model nothing", new_[4] == 0, new_[4])
+check("looks: an edit reaches cards, clips and sheet", all("a round face, a scar on the chin" in t for t in (
+      new_[0][0], new_[1][0], new_[2][0]["prompt"])) and "red coat" in new_[0][1] and FACE_ not in new_[0][0], new_[0])
+check("looks: clearing the box brings the first ones back", looks()[:4] == (cards_, clips_, refs_, sheet_))
+told_ = looks("ears stick out", llm_seed=3)
+check("looks: text typed first goes to the model, once", "ears stick out" in looks_calls[0][1]
+      and "ears stick out" not in told_[0][0], told_[0][0])
+check("looks: LTX motion stays as written", looks(workflow_prompt=ltx_flow)[1] == ["m"] * 3)
+for name_, kw_ in (("SDXL", dict(model="SDXL")), ("Abstract", dict(prompt_approach=n.PROMPT_APPROACHES[2])),
+                   ("Crowd", dict(subject_mode=n.SUBJECT_MODES[4])), ("No People", dict(subject_mode=n.SUBJECT_MODES[5]))):
+    check("looks: not for " + name_, "forties" not in " ".join(looks(**kw_)[0]))
+lw._open_writer = lambda *a, **k: StageWriter()
+before_, after_ = (looks(box_, llm_seed=9, workflow_prompt=ltx_flow) for box_ in ("", "hair: red"))
+check("looks: prompts without a cast stay, and the box says so", after_[0] == before_[0]
+      and after_[4] == 0 and "NOT used" in after_[3] and "NOT used" not in before_[3])
+ref_ = h3.build_reference(clips_[0], [("singer", "", "front", "")])
+check("looks: the reference-picture prompt keeps the words", FACE_ in ref_ and "<Subject 1>" in ref_, ref_)
+for bad_ in ([], [dict(DRIVER, face="a kind face")], [dict(DRIVER, hair="")]):
+    check("looks: a vague cast is asked for again", raises(ch.read_cast, bad_, 4, True))
+
+lw._open_writer = lambda *a, **k: ShelfWriter()
 old_, real_direct = n._OLD_STAGE_APPROACHES[0], lw.build_direction
 lw.build_direction = lambda band=False, audience=False, **kw: real_direct(**kw)
 llm_deck(old_, 3)                               # what the version before saved
