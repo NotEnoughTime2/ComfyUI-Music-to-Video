@@ -258,15 +258,18 @@ def cards_in_use(data, cards):
 
 def clips_start(run_dir, cards_of, previous=None):
     """Clips about to render, as {position: cards}. A card may be changed meanwhile.
-    `previous` is {position: file} of the clips that others of this queue start from."""
+    `previous` is {position: file} of the clips that others of this queue start from, or None
+    when every clip starts on its own card."""
     if not run_dir or not os.path.isdir(run_dir):
         return
     with _change(run_dir) as data:
         for clip, cards in cards_of.items():
             record = {"cards": cards_in_use(data, cards)}
-            if clip - 1 in cards_of:        # rendered by this queue, so a new one by then
+            if previous is None:
+                record["cut"] = bool(clip)
+            elif clip - 1 in cards_of:      # rendered by this queue, so a new one by then
                 record["prev"] = len(clip_entry(data, clip - 1).get("tries", [])) + 1
-            elif clip - 1 in (previous or {}):
+            elif clip - 1 in previous:
                 record["prev"] = clip_in_use(data, clip - 1, previous[clip - 1])
             data.setdefault("rendering", {})[str(clip)] = record
 
@@ -288,9 +291,10 @@ def changed_cards(data, clip, file):
 
 
 # ---- redone clips ----------------------------------------------------------
-# A clip's tries: {"n", "file", "words", "seed", "time", "cards", "prev", "holds"}.
+# A clip's tries: {"n", "file", "words", "seed", "time", "cards", "prev", "holds", "cut"}.
 # "prev" is the version of the clip before it that it starts from, and "holds" the version
-# of this same clip whose last frame it was made to end on.
+# of this same clip whose last frame it was made to end on. "cut" is a clip that starts on
+# its own card instead of on the clip before it.
 
 def clip_entry(data, clip):
     return data["clip_edits"].get(str(clip)) or {}
@@ -322,12 +326,16 @@ def _companions(path):
     return stem + ".png", stem + "_full.mp4"
 
 
+def is_cut(data, clip, file):
+    return bool((_clip_record(data, clip, file) or {}).get("cut"))
+
+
 def start_frame(run_dir, data, clip, next_file, file, handoff):
     """
     The picture the next clip starts from, as (file, version of this clip), or ("", 0).
     That is the last frame of this clip as it was when the next one was rendered.
     """
-    if not os.path.isfile(next_file):
+    if not os.path.isfile(next_file) or is_cut(data, clip + 1, next_file):
         return "", 0
     now = clip_in_use(data, clip, file)
     number = (_clip_record(data, clip + 1, next_file) or {}).get("prev") or now
@@ -370,13 +378,14 @@ def add_clip_try(run_dir, clip, files, write, made, written):
             record = _clip_record(data, clip, files[0]) or {}
             tries.append({"n": number, "file": name, "seed": None, "time": int(time.time()),
                           "words": _rendered_with(data, clip, files[0], written),
-                          "cards": record.get("cards"), "prev": record.get("prev")})
+                          "cards": record.get("cards"), "prev": record.get("prev"),
+                          "cut": record.get("cut")})
             entry.update(chosen=number, made=os.path.getmtime(files[0]))
         number, name = new_name(data)
         path = os.path.join(folder, name)
         write(path, *_companions(path))
         tries.append({"n": number, "file": name, "time": int(time.time()),
-                      **{k: made.get(k) for k in ("words", "seed", "cards", "prev", "holds")}})
+                      **{k: made.get(k) for k in ("words", "seed", "cards", "prev", "holds", "cut")}})
         entry["waiting"] = number
         return number
 
@@ -393,7 +402,7 @@ def keep_clip(run_dir, clip, number, files, next_file, written):
             if record is None:
                 _record_clip(data, clip + 1, next_file, (clip + 1, clip + 2))
                 record = data["clips"][str(clip + 1)]
-            if not record.get("prev"):
+            if not record.get("prev") and not record.get("cut"):
                 record["prev"] = clip_in_use(data, clip, files[0])
         for source, target in zip((path, *_companions(path)), files):
             if os.path.isfile(source):
@@ -404,7 +413,7 @@ def keep_clip(run_dir, clip, number, files, next_file, written):
         data["clips"].pop(str(clip), None)
         if one.get("cards"):
             data["clips"][str(clip)] = {"made": made, "cards": one["cards"],
-                                        **({"prev": one["prev"]} if one.get("prev") else {})}
+                                        **{k: one[k] for k in ("prev", "cut") if one.get(k)}}
         motion = data.setdefault("motion", {}).setdefault(str(clip), {})
         motion.pop("made", None)
         motion.pop("used", None)

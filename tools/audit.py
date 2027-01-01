@@ -1339,6 +1339,49 @@ try:
     check("clip editor: and the next try is held to the same old frame", abs(float(only_(
         redo_clip("next"), "SegmentNowRendering")[0]["end_image"].mean()) * 255 - 22) < 1)
 
+    check("clip editor: nothing changed, so the next clip's first frame is the end",
+          not of_(1)["endCardChanged"] and not of_(2)["previousWaiting"])
+    press(2, "redo", True)
+    new_card_ = [i for t, i in deck_nodes() if t == "GAPStoreCardTry"][-1]
+    cm["GAPStoreCardTry"]().store(grey(210), in_use=grey(20), **{
+        k: v for k, v in new_card_.items() if k not in ("image", "in_use")})
+    press(2, "keep", 2)
+    check("clip editor: a new card between two clips is the end of the first",
+          [of_(i)["endCardChanged"] for i in range(3)] == [False, True, False])
+    press(2, "keep", 1)
+    check("clip editor: the old card back, the old end back", not of_(1)["endCardChanged"])
+
+    loose_ = only_(redo_clip("free"), "MiniMaxH3ImageToVideo")[0]
+    check("clip editor: a normal clip can end freely, without an end picture",
+          "last_frame" not in loose_ and "first_frame" in loose_
+          and "Picture 2" not in loose_["prompt"] and "<Picture 1>" in loose_["prompt"]
+          and "last_frame" in only_(redo_clip("card"), "MiniMaxH3ImageToVideo")[0])
+    check("free ending: words that lead to the end picture go, the move stays", n.h3_prompt.finish(
+        "integrated_multimodal_description: [Shot 1] The camera pushes in until his face fills the "
+        "frame as established by Picture 2. By the end of the shot the pose, spacing and "
+        "composition settle into those established by Picture 2.\n\noverall_soundscape: Wind.", 6,
+        ends=False).split("\n\n", 1)[1] == "integrated_multimodal_description: [Shot 1] The camera "
+        "pushes in until his face fills the frame.\n\noverall_soundscape: Wind.")
+    finish_(redo_clip("free", seamless_chain=False))
+    turn(1, "keep", 3)
+    check("clip editor: a clean cut starts on its own card", of_(1)["cut"] and of_(0)["nextCut"]
+          and not of_(0)["nextStart"] and not of_(1)["startsFromOld"] and abs(float(only_(redo_clip(
+              "free", seamless_chain=False), "SegmentNowRendering")[0]["start_image"].mean()) * 255
+              - shade(1)) < 2)
+    finish_(redo_clip("free", clip=1))
+    turn(0, "keep", 2)
+    check("clip editor: a new clip before a clean cut marks nothing", not of_(1)["startsFromOld"]
+          and of_(1)["cut"])
+    turn(0, "keep", 1)
+    turn(1, "keep", 2)
+    check("clip editor: the seamless version back, the cut is gone", not of_(1)["cut"]
+          and of_(0)["nextStart"])
+    ce.clips_start(redo_run, {1: (1, 2), 2: (2, 3)})
+    with open(os.path.join(redo_run, "card_edits.json")) as f_:
+        cuts_ = json.load(f_)["rendering"]
+    check("clip editor: a queue without seamless_chain makes clean cuts", [
+        (cuts_[k].get("cut"), cuts_[k].get("prev")) for k in "12"] == [(True, None)] * 2, cuts_)
+
     turn(1, "look", {"reference": True, "pictures": [1, 3]})
     look_ = redo_clip("free")
     refs_ = only_(look_, "MiniMaxH3ReferenceToVideo")
@@ -1355,7 +1398,10 @@ try:
           sorted(n._clip_looks(redo_run, "", "1", segs[:3])) == [1]
           and sorted(n._clip_looks(redo_run, "1: la", "", segs[:3])) == [0, 1])
     finish_(look_)
-    turn(1, "keep", 3)
+    newest_ = of_(1)["waiting"]
+    check("clip editor: the next clip says that a version waits before it",
+          [of_(i)["previousWaiting"] for i in range(3)] == [False, False, True])
+    turn(1, "keep", newest_)
     check("clip editor: the next clip is marked after another ending", of_(2)["startsFromOld"]
           and [r["startsFromOld"] for r in n._board_rows(segs[:3], [], redo_run)]
           == [False, False, True])
@@ -1366,7 +1412,6 @@ try:
     check("clip editor: refuses what it cannot do",
           "not rendered yet" in raises(redo_clip, "card", clip=3)
           and "is not rendered" in raises(redo_clip, "next")
-          and "Only a reference" in raises(redo_clip, "free", clip=1)
           and "reference sheet" in raises(turn, 1, "look", {"reference": True, "pictures": [9]})
           and "no version 9" in raises(turn, 1, "keep", 9)
           and "not in a saved project" in raises(n.change_clip, "../x", 1, "keep", 1))

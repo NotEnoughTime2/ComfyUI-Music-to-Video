@@ -56,8 +56,14 @@ export const redrawTable = () => changed();
 
 const running = new Map();     // prompt id -> { kind, project, numbers, state }
 
-export const isRendering = (kind, project, number) => [...running.values()].some((job) =>
-  job.kind === kind && job.project === project && job.numbers.includes(number));
+const QUEUED = "waiting in the queue";
+
+// "queued", "rendering" or "".
+export function isRendering(kind, project, number) {
+  const job = [...running.values()].find((one) => one.kind === kind && one.project === project
+    && one.numbers.includes(number));
+  return job ? (job.state === QUEUED ? "queued" : "rendering") : "";
+}
 
 /*
  * Queues the node `type` by itself. `inputsFrom` makes its inputs from the workflow's render
@@ -84,7 +90,7 @@ export async function renderAlone({ kind, project, numbers, type, source, inputs
   const answer = await api.queuePrompt(front ? -1 : 0, { output: needed, workflow });
   const wrong = Object.values(answer?.node_errors || {})[0]?.errors?.[0];
   if (wrong) throw new Error(`${wrong.message} ${wrong.details || ""}`);
-  running.set(answer.prompt_id, { kind, project, numbers, state: "waiting in the queue" });
+  running.set(answer.prompt_id, { kind, project, numbers, state: QUEUED });
   editor?.progress();
 }
 
