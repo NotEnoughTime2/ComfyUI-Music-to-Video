@@ -1,12 +1,13 @@
 """
-Changes made to single storyboard cards of a project, and to the motion prompts of its
-clips, from the editor in CLIP TABLE.
+Changes made to single storyboard cards and clips of a project, from the editors in
+CLIP TABLE.
 
-Kept in <run>/card_edits.json, next to the pictures in <run>/card_tries/. The card
-prompts in project.json stay as they were written, so nothing else has to know that a
-card was redone: <run>/cards/ always holds the picture that is in use.
+Kept in <run>/card_edits.json, next to the pictures in <run>/card_tries/ and the videos in
+<run>/clip_tries/. The prompts in project.json stay as they were written, so nothing else
+has to know that something was redone: <run>/cards/ and <run>/clips/ always hold what is
+in use.
 
-A new picture never replaces the old one by itself. It waits until one is chosen, and
+A new picture or clip never replaces the old one by itself. It waits until one is chosen, and
 every try is kept.
 
 Card and clip numbers in this file are positions from 0; the names of tries and
@@ -26,6 +27,7 @@ import numpy as np
 
 FILE = "card_edits.json"
 TRIES = "card_tries"
+CLIP_TRIES = "clip_tries"
 
 _lock = threading.RLock()
 # Part of the cards node's cache key: ComfyUI must not reuse a deck from before a change.
@@ -40,6 +42,7 @@ def load(run_dir):
         data = {}
     data.setdefault("cards", {})
     data.setdefault("clips", {})
+    data.setdefault("clip_edits", {})
     return data
 
 
@@ -81,7 +84,15 @@ def motion_prompts(data, written):
 
 
 def motion_key(run_dir):
-    return json.dumps(load(run_dir).get("motion", {}), sort_keys=True)
+    data = load(run_dir)
+    return json.dumps([data.get("motion", {}), {
+        i: entry.get("look") for i, entry in data["clip_edits"].items()}], sort_keys=True)
+
+
+def _rendered_with(data, clip, file, written):
+    """The motion prompt the clip in clips/ was made from; None when nobody noted it."""
+    entry = data.get("motion", {}).get(str(clip)) or {}
+    return entry.get("used") if motion_is_newer(data, clip, file) else words(entry, written)
 
 
 def motion_is_newer(data, clip, file):
@@ -106,11 +117,13 @@ def new_seed():
     return random.randrange(2 ** 48)
 
 
-def try_path(run_dir, entry, number):
-    for one in entry.get("tries", []):
-        if one["n"] == number:
-            return os.path.join(run_dir, TRIES, one["file"])
-    return ""
+def _try(entry, number):
+    return next((one for one in entry.get("tries", []) if one["n"] == number), {})
+
+
+def try_path(run_dir, entry, number, folder=TRIES):
+    one = _try(entry, number)
+    return os.path.join(run_dir, folder, one["file"]) if one else ""
 
 
 def pinned(run_dir, entry, base):
@@ -129,6 +142,20 @@ def base(written, seed, width, height):
     return {"prompt": written, "seed": int(seed), "width": int(width), "height": int(height)}
 
 
+def _put(source, target):
+    """Copy a try over the file in use. Windows refuses that while the page is reading the
+    old one, which takes a moment."""
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(source, target + ".tmp")
+    for wait in (0.1, 0.3, 0.6, 1, 2, None):
+        try:
+            return os.replace(target + ".tmp", target)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _in_use(entry):
     """Number of the picture in use. The first one gets its number when it is first redone."""
     return entry.get("chosen") or len(entry.get("tries", [])) + 1
@@ -144,10 +171,10 @@ def save_words(run_dir, index, text, written):
 def save_motion(run_dir, clip, text, written, file):
     """`file` is where the clip is saved, once it is rendered."""
     with _change(run_dir) as data:
-        entry = {}
+        entry, used = {}, _rendered_with(data, clip, file, written)
         _set_words(entry, text, written)
-        if entry and os.path.isfile(file):
-            entry["made"] = os.path.getmtime(file)
+        if os.path.isfile(file) and words(entry, written) != used:
+            entry.update(made=os.path.getmtime(file), used=used)
         data.setdefault("motion", {})[str(clip)] = entry
 
 
@@ -196,8 +223,7 @@ def keep(run_dir, index, number, card_file, clips):
         for clip, file in clips.items():
             if not _clip_record(data, clip, file):
                 _record_clip(data, clip, file, (clip, clip + 1))
-        shutil.copyfile(path, card_file + ".tmp")
-        os.replace(card_file + ".tmp", card_file)
+        _put(path, card_file)
         entry["chosen"] = number
         entry.pop("waiting", None)
 
@@ -223,26 +249,35 @@ def _clip_record(data, clip, file):
 
 def _record_clip(data, clip, file, cards):
     data["clips"][str(clip)] = {"made": os.path.getmtime(file) if file else None,
-                                "cards": {str(c): _in_use(card(data, c)) for c in cards}}
+                                "cards": cards_in_use(data, cards)}
 
 
-def clips_start(run_dir, cards_of):
-    """Clips about to render, as {position: cards}. A card may be changed meanwhile."""
+def cards_in_use(data, cards):
+    return {str(c): _in_use(card(data, c)) for c in cards}
+
+
+def clips_start(run_dir, cards_of, previous=None):
+    """Clips about to render, as {position: cards}. A card may be changed meanwhile.
+    `previous` is {position: file} of the clips that others of this queue start from."""
     if not run_dir or not os.path.isdir(run_dir):
         return
     with _change(run_dir) as data:
         for clip, cards in cards_of.items():
-            data.setdefault("rendering", {})[str(clip)] = {
-                str(c): _in_use(card(data, c)) for c in cards}
+            record = {"cards": cards_in_use(data, cards)}
+            if clip - 1 in cards_of:        # rendered by this queue, so a new one by then
+                record["prev"] = len(clip_entry(data, clip - 1).get("tries", [])) + 1
+            elif clip - 1 in (previous or {}):
+                record["prev"] = clip_in_use(data, clip - 1, previous[clip - 1])
+            data.setdefault("rendering", {})[str(clip)] = record
 
 
 def clip_saved(run_dir, clip, file):
     if not os.path.isfile(os.path.join(run_dir, FILE)):
         return
     with _change(run_dir) as data:
-        cards = data.get("rendering", {}).pop(str(clip), None)
-        if cards:
-            data["clips"][str(clip)] = {"made": os.path.getmtime(file), "cards": cards}
+        record = data.get("rendering", {}).pop(str(clip), None)
+        if record:
+            data["clips"][str(clip)] = {"made": os.path.getmtime(file), **record}
 
 
 def changed_cards(data, clip, file):
@@ -250,6 +285,131 @@ def changed_cards(data, clip, file):
     record = _clip_record(data, clip, file) or {}
     return sorted(int(c) for c, number in record.get("cards", {}).items()
                   if _in_use(card(data, c)) != number)
+
+
+# ---- redone clips ----------------------------------------------------------
+# A clip's tries: {"n", "file", "words", "seed", "time", "cards", "prev", "holds"}.
+# "prev" is the version of the clip before it that it starts from, and "holds" the version
+# of this same clip whose last frame it was made to end on.
+
+def clip_entry(data, clip):
+    return data["clip_edits"].get(str(clip)) or {}
+
+
+def clip_in_use(data, clip, file):
+    """Number of the version in clips/. A clip rendered again by a normal queue is a new one."""
+    entry = clip_entry(data, clip)
+    try:
+        if entry.get("chosen") and entry.get("made") == os.path.getmtime(file):
+            return entry["chosen"]
+    except OSError:
+        pass
+    return len(entry.get("tries", [])) + 1
+
+
+def save_look(run_dir, clip, look):
+    """{"reference": bool, "pictures": [index into the sheet]}, or None to follow the boxes."""
+    with _change(run_dir) as data:
+        entry = data["clip_edits"].setdefault(str(clip), {})
+        entry.pop("look", None)
+        if look is not None:
+            entry["look"] = look
+
+
+def _companions(path):
+    """The last frame and the untrimmed video that are saved next to a try."""
+    stem = os.path.splitext(path)[0]
+    return stem + ".png", stem + "_full.mp4"
+
+
+def start_frame(run_dir, data, clip, next_file, file, handoff):
+    """
+    The picture the next clip starts from, as (file, version of this clip), or ("", 0).
+    That is the last frame of this clip as it was when the next one was rendered.
+    """
+    if not os.path.isfile(next_file):
+        return "", 0
+    now = clip_in_use(data, clip, file)
+    number = (_clip_record(data, clip + 1, next_file) or {}).get("prev") or now
+    path = handoff
+    if number != now:
+        old = try_path(run_dir, clip_entry(data, clip), number, CLIP_TRIES)
+        path = _companions(old)[0] if old else ""
+    return (path, number) if os.path.isfile(path) else ("", 0)
+
+
+def starts_from_old(data, clip, file, previous_file):
+    """True when the clip before this one was replaced by one that ends differently."""
+    number = (_clip_record(data, clip, file) or {}).get("prev")
+    now = clip_in_use(data, clip - 1, previous_file) if clip else None
+    return bool(number) and number != now and _try(
+        clip_entry(data, clip - 1), now).get("holds") != number
+
+
+def add_clip_try(run_dir, clip, files, write, made, written):
+    """
+    Save a new version of this clip beside the one in use. `files` are the clip, its last
+    frame and its untrimmed video; `write` saves the new ones under three names.
+    """
+    folder = os.path.join(run_dir, CLIP_TRIES)
+    os.makedirs(folder, exist_ok=True)
+
+    def new_name(data):
+        number = len(clip_entry(data, clip).get("tries", [])) + 1
+        return number, f"clip_{clip + 1:03d}_try_{number:02d}.mp4"
+
+    with _change(run_dir) as data:
+        entry = data["clip_edits"].setdefault(str(clip), {})
+        tries = entry.setdefault("tries", [])
+        number, name = new_name(data)
+        if os.path.isfile(files[0]) and clip_in_use(data, clip, files[0]) == number:
+            path = os.path.join(folder, name)
+            for source, copy in zip(files, (path, *_companions(path))):
+                if os.path.isfile(source):
+                    shutil.copyfile(source, copy)
+            record = _clip_record(data, clip, files[0]) or {}
+            tries.append({"n": number, "file": name, "seed": None, "time": int(time.time()),
+                          "words": _rendered_with(data, clip, files[0], written),
+                          "cards": record.get("cards"), "prev": record.get("prev")})
+            entry.update(chosen=number, made=os.path.getmtime(files[0]))
+        number, name = new_name(data)
+        path = os.path.join(folder, name)
+        write(path, *_companions(path))
+        tries.append({"n": number, "file": name, "time": int(time.time()),
+                      **{k: made.get(k) for k in ("words", "seed", "cards", "prev", "holds")}})
+        entry["waiting"] = number
+        return number
+
+
+def keep_clip(run_dir, clip, number, files, next_file, written):
+    """Use this version from now on. The next clip stays, and remembers what it starts from."""
+    with _change(run_dir) as data:
+        entry = clip_entry(data, clip)
+        path = try_path(run_dir, entry, number, CLIP_TRIES)
+        if not os.path.isfile(path):
+            raise ValueError(f"Clip {clip + 1} has no version {number}.")
+        if os.path.isfile(next_file):
+            record = _clip_record(data, clip + 1, next_file)
+            if record is None:
+                _record_clip(data, clip + 1, next_file, (clip + 1, clip + 2))
+                record = data["clips"][str(clip + 1)]
+            if not record.get("prev"):
+                record["prev"] = clip_in_use(data, clip, files[0])
+        for source, target in zip((path, *_companions(path)), files):
+            if os.path.isfile(source):
+                _put(source, target)
+        made, one = os.path.getmtime(files[0]), _try(entry, number)
+        entry.update(chosen=number, made=made)
+        entry.pop("waiting", None)
+        data["clips"].pop(str(clip), None)
+        if one.get("cards"):
+            data["clips"][str(clip)] = {"made": made, "cards": one["cards"],
+                                        **({"prev": one["prev"]} if one.get("prev") else {})}
+        motion = data.setdefault("motion", {}).setdefault(str(clip), {})
+        motion.pop("made", None)
+        motion.pop("used", None)
+        if words(motion, written) != one.get("words"):
+            motion.update(made=made, used=one.get("words"))
 
 
 # ---- the reference picture of a card --------------------------------------

@@ -510,7 +510,7 @@ picture, the prompt it is rendered from and the clips that use it.
   ones, and so does a normal queue. STOP 2 lets no clip start while a new picture waits for your
   choice, also when it is approved.
 * Clips are never rendered again by this. A clip that was made before one of its cards changed says
-  so in the table.
+  so in the table. Redo the ones you want in the clip editor, see step 7.
 
 **Change a motion prompt.** The same window has the motion prompts of the two clips beside the
 card, because they often have to change with it. They are used when those clips are rendered; a
@@ -527,6 +527,24 @@ Another seed or size on RENDER ALL CARDS, or new prompts, still make a whole new
 clip**. It renders `clips_per_queue` unfinished clips per execution (default 4),
 saves each clip immediately, and skips saved clips next time. `MiniMaxSegmentsRender`
 uses the same resume behavior with the MiniMax H3 graph.
+
+**Redo a single clip (MiniMax H3).** Press **open clip** under a clip in **CLIP TABLE**. A large
+window plays the clip and shows its motion prompt.
+
+* **Render clip** renders that one clip with the words in the box and a new seed, with the models
+  and settings of `MiniMaxSegmentsRender`. No other step runs. It waits its turn behind what is
+  already queued.
+* The new version plays beside the old one. The old one stays in use until you press
+  **Use this one**. Every try is kept in `<run>/clip_tries/`, and you can go back to any of them.
+* **Use reference pictures** renders the clip with the ref2va model (`ref_model`) and the pictures
+  you tick from the reference sheet, up to 8, so that a face, clothes or a place stay the same.
+  This choice belongs to the clip and wins over `reference_clips` and `reference_pictures`; a
+  normal queue uses it too. A clip in `singing_clips` always uses pictures.
+* **End on** says where the clip has to arrive. The frame the next clip starts from keeps the cut
+  after it intact, so the next clip doesn't have to be rendered again. If you let the clip end
+  elsewhere, the table says that the next clip starts from the one you replaced.
+* When you have chosen, queue the workflow once to join the video again. Finished clips are
+  skipped.
 
 **Loading H3 once.** The video models are loaded again for every queue. ComfyUI's
 `--cache-none` releases each decoded clip once it is saved, so `MiniMaxSegmentsRender` then
@@ -656,7 +674,8 @@ output/storyboard_projects/<project>__<date-time>__<id>/
 ├── references/             every reference angle + references.txt
 ├── cards/                  card_0001.png ...
 ├── card_tries/             every picture of a card you redid
-├── card_edits.json         what you changed in the card editor
+├── clip_tries/             every version of a clip you redid
+├── card_edits.json         what you changed in the card and clip editors
 ├── clips/                  clip_001.mp4 ... straight from the video model
 ├── clips_untrimmed/        clip_001_full.mp4 ... H3 clips before trimming
 ├── segments/               segment_001.mp4 ... each with its own slice of the song
