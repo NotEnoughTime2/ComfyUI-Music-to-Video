@@ -386,8 +386,8 @@ for H3. This pack gives H3 a first and a last frame, so it follows the part call
 
 - a first line that ties both pictures to the clip's real length, added by the render node;
 - `integrated_multimodal_description`, one continuous shot that leads from Picture 1 to Picture 2;
-- `overall_soundscape` and `non_diegetic_music`. The final video uses your song, not H3's sound,
-  but H3 expects these fields.
+- `overall_soundscape`, the sounds of the scene, which you can use as foley;
+- `non_diegetic_music`, always `N/A`, the guide's value for no music: your song is the music.
 
 People and objects are named by a short visible description that stays the same, such as *the
 young woman with long black curls*. The `<Subject 1>` tags from MiniMax's other guide are for its

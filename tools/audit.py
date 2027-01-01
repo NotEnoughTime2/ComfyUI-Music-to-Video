@@ -861,7 +861,21 @@ check("H3 is told the clip's real length",
       sent[0]["prompt"])
 check("a plain prompt from an older run is put into the format",
       all(h3_shaped(node["prompt"]) for node in sent), sent[0]["prompt"])
-long_h3 = h3.build("Live-action, cinematic, " + "the camera pans left. " * 150, "Rain.", "N/A")
+long_h3 = h3.build("Live-action, cinematic, " + "the camera pans left. " * 150, "Rain.")
+old_line = ("Distorted electric guitars, bass guitar and a full drum kit at a fast tempo of about "
+            "118 BPM, at a steady medium volume.")
+saved = h3.build("A shot begins on Picture 1. She turns.", "Rain.")
+check("new H3 prompts have no music", saved.endswith("Rain.\n\n" + h3.MUSIC + " N/A"), saved)
+for old_ in (old_line, "Guitar, bass, keyboards and drums."):
+    older = saved.replace("N/A", old_)
+    check("a saved prompt renders without the old music line: " + old_[:10],
+          h3.finish(older, 5) == h3.finish(saved, 5)
+          and h3.build_reference(older, []) == h3.build_reference(saved, []), h3.finish(older, 5))
+typed = saved.replace("N/A", "A music box plays slowly.")
+check("music typed by hand is kept", h3.finish(typed, 5).endswith("A music box plays slowly."))
+sung = h3.build_reference(saved.replace("N/A", old_line), [], words="oh")
+check("a singing clip has no music text and keeps its audio",
+      sung.endswith(h3.MUSIC + "\nN/A") and "<Audio 1>: fully_copy" in sung, sung)
 check("H3 prompts are never trimmed", h3.finish(long_h3, 5).endswith(long_h3))
 
 

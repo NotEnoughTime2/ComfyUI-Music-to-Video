@@ -861,9 +861,7 @@ def write_h3_motions(writer, segments, cards, ideas, music=None, direction="",
                                  f"{positions[0] + 1}-{positions[-1] + 1}.")
         for i in positions:
             description, soundscape = got[i]
-            prompts.append(h3_prompt.build(
-                description, soundscape,
-                h3_prompt.describe_music(music, segments[i].get("local_energy"))))
+            prompts.append(h3_prompt.build(description, soundscape))
         _safe_print(f"[LLMWriter] Wrote MiniMax H3 prompts {len(prompts)}/{len(segments)}.")
     return prompts
 

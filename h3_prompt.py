@@ -102,8 +102,9 @@ def _one_line(text):
     return " ".join(str(text or "").split())
 
 
-def build(description, soundscape="", music=""):
-    """The three fields, from a description with or without its shot label."""
+def build(description, soundscape=""):
+    """The three fields, from a description with or without its shot label. The music is N/A,
+    the guide's value for none: the song is added to the finished video."""
     text = re.sub(r"^\W*(integrated_multimodal_description:)?\s*(\[Shot 1\])?\s*", "",
                   _one_line(description), flags=re.I)
     text = use_guide_terms(text)
@@ -112,7 +113,29 @@ def build(description, soundscape="", music=""):
         text = f"{text.rstrip()} {_LANDING}"
     return (f"{DESCRIPTION} [Shot 1] {text}\n\n"
             f"{SOUNDSCAPE} {_one_line(soundscape) or 'Low ambient sound of the location continues throughout.'}\n\n"
-            f"{MUSIC} {_one_line(music) or 'N/A'}")
+            f"{MUSIC} N/A")
+
+
+# Prompts saved by older versions describe the song here. Nothing else is matched, so
+# music that somebody typed into a prompt themselves still reaches H3.
+_OLD_MUSIC_RE = re.compile(
+    "(" + MUSIC + r"\s*)(?:" + "|".join((
+        "Synthesizer bass, sequenced arpeggios and electronic drums",
+        "Distorted electric guitars, bass guitar and a full drum kit",
+        "Bright synthesizers, plucked bass and a crisp pop drum beat",
+        "Piano, sustained strings and light percussion",
+        "Sparse piano notes and sustained low strings",
+        "Fingerpicked acoustic guitar with light hand percussion",
+        "Sustained synthesizer pads with widely spaced soft tones",
+        "Orchestral strings, woodwinds and brass",
+        "Acoustic guitar, upright bass and brushed drums",
+        "Guitar, bass, keyboards and drums"))
+    + r")(?: at a (?:slow|moderate|fast) tempo of about \d+ BPM)?"
+      r"(?:, played at full volume|, played quietly|, at a steady medium volume)?\.\s*$")
+
+
+def without_old_music(prompt):
+    return _OLD_MUSIC_RE.sub(r"\1N/A", prompt)
 
 
 def _without_ending(text):
@@ -127,6 +150,7 @@ def finish(prompt, seconds, ends=True):
     """What H3 is sent. A prompt from an older run gets the fields here. Without `ends` the
     clip has a first frame only, which MiniMax's guide calls I2VA."""
     prompt = use_guide_terms(str(prompt or "").strip())
+    prompt = without_old_music(prompt)
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
     if not ends:
@@ -242,7 +266,7 @@ def build_reference(prompt, pictures, words="", action="", language=""):
     picture. With `words` the clip is sung.
     There is no end card here, so the text may not point at one.
     """
-    prompt = use_guide_terms(str(prompt or "").strip())
+    prompt = without_old_music(use_guide_terms(str(prompt or "").strip()))
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
     text, _, rest = prompt[len(DESCRIPTION):].partition(SOUNDSCAPE)
@@ -334,7 +358,7 @@ def build_reference(prompt, pictures, words="", action="", language=""):
         keep.append("<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's "
                     "complete final audio track.")
         soundscape = "No ambience or physical sounds are added to <Audio 1>."
-        music = "The instruments in <Audio 1> are directly reused as the audience-only score."
+        music = "N/A"
     opening = f"The target video style is {style[0].lower() + style[1:]}.\n" if style else ""
     return ("subject_definitions:\n" + "\n".join(defs)
             + f"\n\nsummary:\n[{task}] " + " ".join(summary)
@@ -342,39 +366,6 @@ def build_reference(prompt, pictures, words="", action="", language=""):
             + f"\n\ndetailed_description:\n{opening}[Shot 1] {text}"
             + f"\n\n{SOUNDSCAPE}\n{_one_line(soundscape) or 'Low ambient sound continues throughout.'}"
             + f"\n\n{MUSIC}\n{_one_line(music) or 'N/A'}")
-
-
-# --------------------------------------------------------------------------
-# non_diegetic_music: instruments, speed and loudness, never mood words.
-
-_INSTRUMENTS = {
-    "dark_electronic": "Synthesizer bass, sequenced arpeggios and electronic drums",
-    "driving_rock": "Distorted electric guitars, bass guitar and a full drum kit",
-    "upbeat_pop": "Bright synthesizers, plucked bass and a crisp pop drum beat",
-    "romantic_ballad": "Piano, sustained strings and light percussion",
-    "melancholic": "Sparse piano notes and sustained low strings",
-    "acoustic_intimate": "Fingerpicked acoustic guitar with light hand percussion",
-    "ambient_dreamy": "Sustained synthesizer pads with widely spaced soft tones",
-    "orchestral_classical": "Orchestral strings, woodwinds and brass",
-    "roots_americana": "Acoustic guitar, upright bass and brushed drums",
-}
-
-
-def describe_music(music, energy=None):
-    """The song in this clip, from the measured analysis."""
-    if not music:
-        return "N/A"
-    tempo = float(music.get("tempo") or 0)
-    text = _INSTRUMENTS.get(music.get("look"), "Guitar, bass, keyboards and drums")
-    if tempo:
-        pace = "slow" if tempo < 85 else "moderate" if tempo <= 115 else "fast"
-        text += f" at a {pace} tempo of about {tempo:.0f} BPM"
-    try:
-        level = float(energy)
-    except (TypeError, ValueError):
-        return text + "."
-    return text + (", played at full volume." if level >= 0.7 else
-                   ", played quietly." if level <= 0.35 else ", at a steady medium volume.")
 
 
 # --------------------------------------------------------------------------
