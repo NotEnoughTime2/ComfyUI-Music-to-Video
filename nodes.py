@@ -3136,8 +3136,8 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                     "default": "",
                     "placeholder": "Empty = the model decides. Or e.g. 'clean-shaven, eyes set wide "
                                    "apart, ears stick out slightly'.",
-                    "tooltip": "What the people look like. The same words go into every card, the "
-                               "reference sheet and the MiniMax H3 prompts. The list at STOP 1 shows "
+                    "tooltip": "What the people look like. The same words go into every card and "
+                               "the reference sheet, a short form into the MiniMax H3 prompts. The list at STOP 1 shows "
                                "what the model chose. To change one line of it, type that line here, "
                                "e.g. 'hair: short grey curls', and queue again: the shots are not "
                                "rewritten. Empty it for a song about somebody else. Only for the LLM "

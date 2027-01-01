@@ -4,7 +4,8 @@ One fixed description per person, repeated word for word in every prompt.
 The image model draws each card without seeing the others. A writer that describes the
 man again on every card gets a slightly different man every time. So the writer decides
 once what each person looks like, the shots only name them ("the driver"), and the code
-here puts the same words into every card, the reference sheet and the H3 prompts.
+here puts the same words into every card and the reference sheet, and a short form of them
+into the H3 prompts.
 
 A card gets only what its viewpoint shows. Naming eyes in a shot from behind turns the
 head around, and naming boots in a close-up moves the camera back.
@@ -189,20 +190,34 @@ def card_people(shot, cast, card):
                                  for p in cast if p["name"] in people})
 
 
+def _gist(text):
+    """"short brown hair, parted left" -> "short brown hair"."""
+    return re.split(r"[,;]", text, maxsplit=1)[0].strip()
+
+
 def clip_people(first, last, cast, card):
-    """The same words for a clip between two cards. Clothes that change on the way are
-    left to the clip's own text."""
+    """
+    One short line per person for a clip between two cards.
+
+    H3 sees them in the clip's first picture, and every extra word is one more thing to
+    get wrong. So it gets the start of the same lines: who, hair and what they wear on top.
+    The whole face is added only when the first picture hides it and the last one shows it.
+    Clothes that change on the way are left to the clip's own text.
+    """
     a, b = people_on(first, cast), people_on(last, cast)
     shown = {}
     for p in cast:
-        seen = [people[p["name"]] for people in (a, b) if p["name"] in people]
-        if not seen:
+        start, end = a.get(p["name"]), b.get(p["name"])
+        if not (start or end):
             continue
         before, after = worn_at(p, card), worn_at(p, card + 1)
-        parts = set().union(*(SEEN[s] for s in seen))
-        parts -= {part for part in CLOTHES if before[part] != after[part]}
-        shown[p["name"]] = (before, parts)
-    return _all_described(cast, shown)
+        look = {part: _gist(before[part]) for part in _GROUP if before.get(part)}
+        if before["upper"] != after["upper"]:
+            look.pop("upper", None)
+        if start not in ("face", "body") and end in ("face", "body"):
+            look["face"] = before["face"]
+        shown[p["name"]] = (look, set(look))
+    return " ".join(_sentence(p["name"], *shown[p["name"]]) for p in cast if p["name"] in shown)
 
 
 def into_clip(motion, people):
@@ -228,7 +243,7 @@ def brief(cast):
 def sheet(cast, note=""):
     """The cast as the lines `character_look` reads, to copy from."""
     bar = "=" * 78
-    rows = [bar, " CHARACTERS - the same words go into every picture and clip", bar,
+    rows = [bar, " CHARACTERS - the same words go into every picture, a short form into H3 clips", bar,
             " To change one, type only that line into 'character_look' on the prompt node and",
             " queue again. The shots stay as they are."]
     for p in cast:

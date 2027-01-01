@@ -975,7 +975,7 @@ def llm_deck(approach, mode, **kw):
 ch = importlib.import_module(os.path.basename(PACK) + ".characters")
 DRIVER = {"name": "The Driver", "who": "a fair-skinned man in his early forties",
           "face": "a long oval face, grey-green eyes set wide apart, ears that stick out a little, clean-shaven",
-          "hair": "short brown hair", "build": "a tall lean build", "upper": "a brown leather jacket",
+          "hair": "short brown hair, parted left", "build": "a tall lean build", "upper": "a brown leather jacket",
           "lower": "blue jeans", "changes": [{"from_card": 3, "upper": "a grey henley shirt"}]}
 SEEN_ = {1: {"the driver": "face"}, 2: {"driver": "back"}, 3: {"the driver": "body"}, 4: {}}
 looks_calls = []
@@ -1019,16 +1019,19 @@ check("looks: nobody is described on an empty card", "forties" not in cards_[3],
 check("looks: the sheet is drawn from the same words", FACE_ in refs_[0]["prompt"]
       and "leather jacket and blue jeans" in refs_[0]["prompt"], refs_)
 check("looks: H3 gets them after its opening sentence", all(h3_shaped(m) for m in clips_)
-      and "at the wheel. The driver is a fair" in clips_[0] and FACE_ in clips_[0], clips_[0])
+      and "at the wheel. The driver is a fair-skinned man in his early forties, with short brown "
+      "hair; wearing a brown leather jacket. The camera" in clips_[0], clips_[0])
+check("looks: H3 gets the face only when the first picture hides it", FACE_ not in clips_[0] + clips_[2]
+      and FACE_ in clips_[1], clips_)
 check("looks: clothes that change inside a clip are not fixed there",
-      "wearing blue jeans" in clips_[1] and "leather" not in clips_[1], clips_[1])
-check("looks: the list shows every line", "hair: short brown hair" in sheet_
+      "forties" in clips_[1] and "wearing" not in clips_[1], clips_[1])
+check("looks: the list shows every line", "hair: short brown hair, parted left" in sheet_
       and "upper from card 3: a grey henley shirt" in sheet_, sheet_[:900])
 check("looks: saved", looks()[4] == 0 and looks()[0] == cards_)
 new_ = looks("face: a round face\na scar on the chin\nupper from card 2: a red coat")
 check("looks: an edit asks the model nothing", new_[4] == 0, new_[4])
 check("looks: an edit reaches cards, clips and sheet", all("a round face, a scar on the chin" in t for t in (
-      new_[0][0], new_[1][0], new_[2][0]["prompt"])) and "red coat" in new_[0][1] and FACE_ not in new_[0][0], new_[0])
+      new_[0][0], new_[1][1], new_[2][0]["prompt"])) and "red coat" in new_[0][1] and FACE_ not in new_[0][0], new_[0])
 check("looks: clearing the box brings the first ones back", looks()[:4] == (cards_, clips_, refs_, sheet_))
 told_ = looks("ears stick out", llm_seed=3)
 check("looks: text typed first goes to the model, once", "ears stick out" in looks_calls[0][1]
@@ -1041,7 +1044,7 @@ lw._open_writer = lambda *a, **k: StageWriter()
 before_, after_ = (looks(box_, llm_seed=9, workflow_prompt=ltx_flow) for box_ in ("", "hair: red"))
 check("looks: prompts without a cast stay, and the box says so", after_[0] == before_[0]
       and after_[4] == 0 and "NOT used" in after_[3] and "NOT used" not in before_[3])
-ref_ = h3.build_reference(clips_[0], [("singer", "", "front", "")])
+ref_ = h3.build_reference(clips_[1], [("singer", "", "front", "")])
 check("looks: the reference-picture prompt keeps the words", FACE_ in ref_ and "<Subject 1>" in ref_, ref_)
 for bad_ in ([], [dict(DRIVER, face="a kind face")], [dict(DRIVER, hair="")]):
     check("looks: a vague cast is asked for again", raises(ch.read_cast, bad_, 4, True))

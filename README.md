@@ -61,8 +61,8 @@ adapted to run on AMD GPUs with ROCm.
 - **Camera position in every card:** the LLM now says where the camera and the person are, so
   fewer cards show the person on the wrong side of a window.
 - **[The same person in every card](#what-the-people-look-like):** the LLM describes each person
-  once, down to the eyes and ears, and those words go into every card, the reference sheet and the
-  MiniMax H3 prompts. You can change them at STOP 1 without rewriting the shots.
+  once, down to the eyes and ears, and those words go into every card and the reference sheet, with
+  a short form in the MiniMax H3 prompts. You can change them at STOP 1 without rewriting the shots.
 - **Your own instructions:** the new `llm_instructions` box, and the other text boxes on the
   prompt node, now reach the LLM.
 
@@ -356,8 +356,10 @@ change `llm_seed`.
 
 The image model draws each card without seeing the others, so the model that writes the prompts
 first describes each person once: face shape, eyes, ears, facial hair, hair, build and clothes. The
-same words then go into every card that shows them, the character's reference sheet and the
-MiniMax H3 motion prompts. A card only gets what its viewpoint shows, so a shot from behind does
+same words then go into every card that shows them and the character's reference sheet. MiniMax H3
+already sees the person in the clip's first picture, so its prompts get one short line from the same
+words: who, hair and what they wear on top. The face is added only when the first picture hides it
+and the last one shows it. A card only gets what its viewpoint shows, so a shot from behind does
 not mention the eyes. The clothes change only when the story changes them, from one card on.
 
 The CHARACTERS list at the top of the card sheet shows all of it while STOP 1 is paused. To change
