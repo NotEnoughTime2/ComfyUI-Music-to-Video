@@ -684,6 +684,10 @@ overwritten** &mdash; delete the runs you don't want.
   continue in it.
 - **An existing folder** continues that project. Finished clips are skipped as usual.
 - **To start over**, set it back to `<< new project >>`. Typing a new `project_name` does that too.
+- **Switching to a new project** puts the boxes that name one project's clips or pictures back to
+  default: `singing_clips`, `reference_clips`, `reference_pictures` and the clip limit. A message
+  shows what was in them. What you type after switching stays, and a workflow that opens on
+  `<< new project >>` keeps its boxes.
 - A project that has clips does not accept another song, other clip timing, or different cards
   or references. The queue stops and says so, and the old files stay as they are. Cards that
   were just rendered are not lost: a new project reuses them.
