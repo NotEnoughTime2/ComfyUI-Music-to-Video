@@ -14,14 +14,15 @@
  * starts; what other nodes report after that (each card that is rendered, the render
  * plan, each clip that starts, each clip that is saved) is drawn in the same table, so it follows the render.
  *
- * Clicking a card opens it in a large window, see cardeditor.js. The box under a card
+ * Clicking a card opens it in a large window, see cardeditor.js; the button under a clip does
+ * the same for the clip, see clipeditor.js. The box under a card
  * marks it to be rendered again together with the other marked ones.
  */
 import { app } from "../../../scripts/app.js";
 import { api } from "../../../scripts/api.js";
-import {
-  changeCard, isRendering, onCardsChanged, openCard, renderCards, viewURL,
-} from "./cardeditor.js";
+import { openCard, renderCards } from "./cardeditor.js";
+import { openClip } from "./clipeditor.js";
+import { change, isRendering, onEditsChanged, viewURL } from "./editorwindow.js";
 import { chosenProject, nodesOf, onProjectPicked } from "./project.js";
 
 const TABLE = "SegmentTable";
@@ -122,7 +123,7 @@ function thumb(node, row, which) {
     tick.style.margin = "0";
     tick.title = `Render card ${number} again with the other ticked cards`;
     tick.addEventListener("change", () =>
-      press(node, () => changeCard(run, card, "redo", tick.checked)));
+      press(node, () => change("card", run, card, "redo", tick.checked)));
     label.append(tick, "redo");
     box.appendChild(label);
   }
@@ -164,7 +165,7 @@ function drawBoard(node) {
   if (ticked.length) {
     const go = document.createElement("button");
     go.type = "button";
-    const busy = ticked.every((card) => isRendering(state.meta.run, card));
+    const busy = ticked.every((card) => isRendering("card", state.meta.run, card));
     go.textContent = busy ? "Rendering ticked cards..." : `Render ticked cards (${ticked.length})`;
     go.disabled = busy;
     go.title = "Renders these cards only. The pictures in use stay until you choose.";
@@ -219,17 +220,16 @@ function drawBoard(node) {
                                  overflowWrap: "anywhere" });
     prompt.textContent = row.prompt || "(no prompt)";
     text.append(when, prompt);
-    if (row.changed?.length) {
+    const marks = [
+      row.changed?.length && `made before card ${row.changed.join(" and ")} changed`,
+      row.promptNewer && "rendered with an earlier motion prompt",
+      row.startsFromOld && `starts from the clip ${row.i} that you replaced`,
+    ];
+    for (const mark of marks.filter(Boolean)) {
       const old = document.createElement("div");
       old.style.color = "#ffb44d";
-      old.textContent = `made before card ${row.changed.join(" and ")} changed`;
+      old.textContent = mark;
       text.appendChild(old);
-    }
-    if (row.promptNewer) {
-      const newer = document.createElement("div");
-      newer.style.color = "#ffb44d";
-      newer.textContent = "rendered with an earlier motion prompt";
-      text.appendChild(newer);
     }
     if (row.lyric && row.lyric !== "(instrumental)") {
       const lyric = document.createElement("div");
@@ -258,7 +258,21 @@ function drawBoard(node) {
       });
       clipBox.textContent = row.status === "now" ? "animating..." : "not rendered";
     }
-    line.appendChild(clipBox);
+    const clipSide = document.createElement("div");
+    clipSide.appendChild(clipBox);
+    if (state.meta.run && usesH3()) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = row.clipWaiting ? "new: choose" : isRendering("clip", state.meta.run, row.i)
+        ? "rendering..." : `open clip ${row.i + 1}`;
+      edit.title = "See the clip large, change its motion prompt and pictures, or render it again";
+      Object.assign(edit.style, { width: "128px", marginTop: "3px", font: "inherit",
+        cursor: "pointer", background: "#1b222c", border: "1px solid #3a4556",
+        borderRadius: "3px", color: row.clipWaiting ? "#ffb44d" : "#c8d0da" });
+      edit.addEventListener("click", () => openClip(state.meta.run, row.i));
+      clipSide.appendChild(edit);
+    }
+    line.appendChild(clipSide);
 
     el.appendChild(line);
     if (row.status === "now") {
@@ -347,9 +361,9 @@ async function showSaved() {
   for (const table of tables) applyBoard(table, JSON.stringify(plan || { kind: "plan", rows: [] }));
 }
 
-// After a change to a card: its picture and marks, without touching the state of the
+// After a change to a card or clip: its picture and marks, without touching the state of the
 // clips, which a running queue may have moved on.
-async function refreshCards() {
+async function refreshRows() {
   for (const node of nodesOf(TABLE)) {
     const state = boardState(node);
     const project = state.meta.run;
@@ -361,11 +375,13 @@ async function refreshCards() {
     for (const row of state.rows) {
       const now = plan.rows[row.i];
       if (!now) continue;
-      for (const name of ["first", "last", "firstMarks", "lastMarks", "changed", "promptNewer"]) {
+      for (const name of ["first", "last", "firstMarks", "lastMarks", "changed", "promptNewer",
+        "clipWaiting", "startsFromOld"]) {
         row[name] = now[name];
       }
       // A queue that is running keeps the words it started with.
       if (row.status !== "queued" && row.status !== "now") row.prompt = now.prompt;
+      if (row.clip && now.clip) row.clip = now.clip;
     }
     drawBoard(node);
   }
@@ -379,7 +395,7 @@ app.registerExtension({
   },
 
   setup() {
-    onCardsChanged(refreshCards);
+    onEditsChanged(refreshRows);
   },
 
   nodeCreated(node) {

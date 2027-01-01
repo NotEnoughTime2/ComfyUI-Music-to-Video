@@ -1236,9 +1236,12 @@ try:
     newer_ = [r["promptNewer"] for r in n._board_rows(segs[:3], [], redo_run)]
     check("card editor: a finished clip says that its motion prompt is newer",
           newer_ == [False, True, False], newer_)
+    press(1, "motion", {"clip": 2, "words": "the jacket lies on the seat"})
+    check("card editor: back to the words the clip was made with",
+          not n.card_state(name_, 1)["clips"][1]["promptNewer"])
     press(1, "motion", {"clip": 2, "words": "m2"})
     check("card editor: back to the first words", n.card_state(name_, 1)["clips"][1]["prompt"]
-          == "m2" and not n.card_state(name_, 1)["clips"][1]["promptNewer"])
+          == "m2" and n.card_state(name_, 1)["clips"][1]["promptNewer"])
     press(1, "keep", 2)
     changed_ = lambda: [r["changed"] for r in n._board_rows(segs[:3], [], redo_run)]
     check("card editor: the chosen picture is the card, and STOP 2 opens",
@@ -1269,14 +1272,113 @@ try:
     check("card editor: unknown projects and pictures are refused",
           "not in a saved project" in raises(n.change_card, "../x", 1, "redo", True)
           and "no picture 9" in raises(press, 1, "keep", 9))
+
+    # ---- single clips
+    from PIL import Image as Pic_
+    for i_, v_ in enumerate((11, 22, 33)):
+        with open(n._clip_path(redo_run, i_), "w") as f_:
+            f_.write(f"clip {i_ + 1}")
+        Pic_.new("RGB", (32, 16), (v_,) * 3).save(n._handoff_path(redo_run, i_))
+    os.makedirs(os.path.join(redo_run, "references"))
+    sheet_was = n._sheet_pictures
+    n._sheet_pictures = lambda run: [
+        (n._card_path(redo_run, k), kind, name, view) for k, (kind, name, view) in enumerate((
+            ("character", "The Driver", "front"), ("character", "The Driver", "profile"),
+            ("scene", "Car", "wide")))]
+    turn = lambda clip, action, value, boxes=None: n.change_clip(name_, clip, action, value, boxes)
+    of_ = lambda clip, **boxes: n.clip_state(name_, clip, boxes)
+    bytes_ = lambda i: open(n._clip_path(redo_run, i)).read()
+
+    def redo_clip(end_on, clip=2, **kw):
+        made = cm["StoryboardClipRedo"]().redo(**{**dict(
+            project=name_, clip_number=clip, end_on=end_on, model="M", clip="C", video_vae="V",
+            audio_vae="A", width=64, height=64, fps=24, steps=8, sampler_name="euler",
+            scheduler="simple"), **kw, "clip_number": clip})["expand"]
+        return [(m["class_type"], m["inputs"]) for m in made.values()]
+    only_ = lambda nodes_, kind: [i for t, i in nodes_ if t == kind]
+
+    def finish_(nodes_):
+        saver = only_(nodes_, "GAPStoreClipTry")[0]
+        was = n.SegmentVideoSaver._write_mp4
+        n.SegmentVideoSaver._write_mp4 = staticmethod(
+            lambda video, path: open(path, "w").write(video) and None)
+        inputs_, n.ComfyInputImpl = n.ComfyInputImpl, None
+        try:
+            return cm["GAPStoreClipTry"]().store("new", torch.ones((1, 16, 32, 3)), saver["run"],
+                                                 saver["clip_index"], saver["made"], "long")
+        finally:
+            n.SegmentVideoSaver._write_mp4, n.ComfyInputImpl = was, inputs_
+
+    turn(1, "words", "he starts the car")
+    plain_ = redo_clip("next")
+    check("clip editor: renders one clip, never the saver of the deck",
+          len(only_(plain_, "GAPStoreClipTry")) == 1 and not only_(plain_, "SegmentVideoSaver")
+          and "starts the car" in json.dumps(only_(plain_, "MiniMaxH3ImageToVideo")))
+    held_ = only_(plain_, "MiniMaxH3AddGuide")[0]["frame_idx"]
+    kept_n = [i["length"] for i in only_(plain_, "ImageFromBatch") if i["length"] > 1][0]
+    check("clip editor: the last kept frame is held", held_ == kept_n, (held_, kept_n))
+    check("clip editor: the size is that of the finished clips", {
+        (i["width"], i["height"]) for i in only_(plain_, "MiniMaxH3ImageToVideo")} == {(32, 16)})
+    check("clip editor: the end picture is where the next clip starts", abs(float(
+        only_(plain_, "SegmentNowRendering")[0]["end_image"].mean()) * 255 - 22) < 1)
+    check("clip editor: with a card as its end nothing is held",
+          not only_(redo_clip("card"), "MiniMaxH3AddGuide"))
+
+    finish_(plain_)
+    now_ = of_(1)
+    check("clip editor: the new version waits, the old one stays",
+          (now_["waiting"], now_["chosen"], bytes_(1)) == (2, 1, "clip 2"), now_)
+    check("clip editor: the table says so", [r["clipWaiting"] for r in n._board_rows(
+        segs[:3], [], redo_run)] == [False, True, False])
+    turn(1, "keep", 2)
+    check("clip editor: the chosen version is the clip", bytes_(1) == "new"
+          and bytes_(0) == "clip 1" and not of_(1)["promptNewer"] and of_(1)["tries"][0]["words"]
+          == "m2" and Pic_.open(n._handoff_path(redo_run, 1)).getpixel((0, 0))[0] == 255)
+    check("clip editor: the next clip still fits a version that was held",
+          not of_(2)["startsFromOld"])
+    check("clip editor: and the next try is held to the same old frame", abs(float(only_(
+        redo_clip("next"), "SegmentNowRendering")[0]["end_image"].mean()) * 255 - 22) < 1)
+
+    turn(1, "look", {"reference": True, "pictures": [1, 3]})
+    look_ = redo_clip("free")
+    refs_ = only_(look_, "MiniMaxH3ReferenceToVideo")
+    check("clip editor: ticked pictures go to ref2va", len(refs_) == 1 and len(
+        [k for k in refs_[0] if k.startswith("ref_images")]) == 3
+        and len(only_(look_, "MiniMaxH3AddGuide")) == 1)
+    both_ = only_(redo_clip("next"), "MiniMaxH3AddGuide")
+    check("clip editor: a reference clip can be held as well", len(both_) == 2
+          and both_[0]["frame_idx"] == 0 and both_[1]["frame_idx"] > 0, both_)
+    check("clip editor: a normal queue uses the choice too", sorted(n._clip_looks(
+        redo_run, "", "1", segs[:3])) == [0, 1])
+    turn(0, "look", {"reference": False, "pictures": []})
+    check("clip editor: unticked wins over reference_clips, not over singing_clips",
+          sorted(n._clip_looks(redo_run, "", "1", segs[:3])) == [1]
+          and sorted(n._clip_looks(redo_run, "1: la", "", segs[:3])) == [0, 1])
+    finish_(look_)
+    turn(1, "keep", 3)
+    check("clip editor: the next clip is marked after another ending", of_(2)["startsFromOld"]
+          and [r["startsFromOld"] for r in n._board_rows(segs[:3], [], redo_run)]
+          == [False, False, True])
+    turn(1, "keep", 1)
+    check("clip editor: going back clears the mark", not of_(2)["startsFromOld"]
+          and bytes_(1) == "clip 2" and of_(1)["promptNewer"])
+    os.remove(n._clip_path(redo_run, 2))
+    check("clip editor: refuses what it cannot do",
+          "not rendered yet" in raises(redo_clip, "card", clip=3)
+          and "is not rendered" in raises(redo_clip, "next")
+          and "Only a reference" in raises(redo_clip, "free", clip=1)
+          and "reference sheet" in raises(turn, 1, "look", {"reference": True, "pictures": [9]})
+          and "no version 9" in raises(turn, 1, "keep", 9)
+          and "not in a saved project" in raises(n.change_clip, "../x", 1, "keep", 1))
+    n._sheet_pictures = sheet_was
 finally:
     shutil.rmtree(redo_run)
 
 for js_ in sorted(os.listdir(os.path.join(PACK, "web", "js"))):
-    paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"',
-                        open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read())
-    check("page script finds ComfyUI: " + js_, paths_ and all(
-        p.startswith("../../../scripts/") for p in paths_), paths_)
+    source_ = open(os.path.join(PACK, "web", "js", js_), encoding="utf-8").read()
+    paths_ = re.findall(r'from "([^"]*scripts/[^"]*)"', source_)
+    check("page script finds ComfyUI: " + js_, (paths_ or 'from "./editorwindow.js"' in source_)
+          and all(p.startswith("../../../scripts/") for p in paths_), paths_)
 
 # ---- audio models: ComfyUI's folders, then the HF cache, then a download ----
 import huggingface_hub

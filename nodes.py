@@ -6645,6 +6645,8 @@ def _segments_cache_key(kwargs):
                       if f.startswith("clip_") and f.endswith(".mp4"))
     except OSError:
         have = []
+    # A clip that was replaced in the clip editor keeps its name.
+    have = [f"{name}:{os.path.getmtime(os.path.join(clips_dir, name))}" for name in have]
     return f"{clips_dir}|{len(have)}|" + ",".join(have) + "|" + card_edits.motion_key(run_dir)
 
 
@@ -6702,6 +6704,9 @@ def _board_rows(segments, prompts, run_dir, fps=24, deck=None, queued=(),
             "changed": ([c + 1 for c in card_edits.changed_cards(edits, idx, clip_path)]
                         if clip_done else []),
             "prompt": text or "",
+            "clipWaiting": bool(card_edits.clip_entry(edits, idx).get("waiting")),
+            "startsFromOld": clip_done and card_edits.starts_from_old(
+                edits, idx, clip_path, _clip_path(run_dir, idx - 1) if idx else ""),
             "promptNewer": clip_done and card_edits.motion_is_newer(edits, idx, clip_path),
             "lyric": str(seg.get("lyrics", "")),
             "status": "done" if clip_done else ("queued" if i in queued else "pending"),
@@ -6844,6 +6849,85 @@ def card_state(project, index, boxes=None):
             "reference": names.get((plan.get("assignment") or {}).get(str(index)), "")}
 
 
+def clip_state(project, index, boxes=None):
+    """Everything the clip editor shows about one clip, or None when it does not exist.
+    `boxes`: see card_state()."""
+    saved = _saved_project(project)
+    if not saved:
+        return None
+    run_dir, data = saved
+    segments, written = data.get("segments") or [], data.get("animation_prompts") or []
+    if not 0 <= index < min(len(segments), len(written)):
+        return None
+    edits, files = card_edits.load(run_dir), _clip_files(run_dir, index)
+    entry = card_edits.clip_entry(edits, index)
+    rendered = os.path.isfile(files[0])
+    motion = card_edits.motion_prompts(edits, written)[index]
+
+    def version(number, path, one):
+        return {"n": number, "video": _view_ref(path), "words": one.get("words"),
+                "seed": one.get("seed")}
+
+    tries = [version(t["n"], card_edits.try_path(run_dir, entry, t["n"], card_edits.CLIP_TRIES), t)
+             for t in entry.get("tries", [])]
+    chosen = card_edits.clip_in_use(edits, index, files[0]) if rendered else None
+    if rendered and chosen > len(tries):        # the one the workflow rendered
+        tries.append(version(chosen, files[0], {}))
+
+    boxes, next_clip = boxes or {}, _clip_path(run_dir, index + 1)
+    try:
+        special = _clip_looks(run_dir, boxes.get("singing", ""), boxes.get("reference", ""), segments)
+        sings = index in _reference_choices(boxes.get("singing", ""), "", segments)
+    except ValueError:
+        special, sings = {}, False      # reported by the render node
+    sheet = [{"number": n, "name": name, "view": view.replace("_", " "), "picture": _view_ref(path)}
+             for n, (path, _kind, name, view) in enumerate(_sheet_pictures(run_dir), 1)]
+    look = special.get(index)
+    seg = segments[index]
+    return {"run": os.path.basename(run_dir), "clip": index, "total": len(segments),
+            "time": f"{_fmt_time(seg.get('start_time', 0))} -> {_fmt_time(seg.get('end_time', 0))}",
+            "lyric": str(seg.get("lyrics", "")), "words": motion, "written": written[index],
+            "rendered": rendered, "waiting": entry.get("waiting"), "chosen": chosen,
+            "tries": tries, "sheet": sheet, "reference": look is not None, "sings": sings,
+            "action": (look or {}).get("action", ""),
+            "pictures": [p + 1 for p in (look or {}).get("pictures", [])],
+            "nextStart": bool(card_edits.start_frame(run_dir, edits, index, next_clip,
+                                                     files[0], files[1])[0]),
+            "startsFromOld": rendered and card_edits.starts_from_old(
+                edits, index, files[0], _clip_path(run_dir, index - 1) if index else ""),
+            "promptNewer": rendered and card_edits.motion_is_newer(edits, index, files[0]),
+            "changed": [c + 1 for c in card_edits.changed_cards(edits, index, files[0])]
+            if rendered else []}
+
+
+def change_clip(project, index, action, value, boxes=None):
+    """One press of a button in the clip editor. Returns the new clip_state()."""
+    state = clip_state(project, index, boxes)
+    if not state:
+        raise ValueError("This clip is not in a saved project.")
+    run_dir = _saved_project(project)[0]
+    files = _clip_files(run_dir, index)
+    if action == "words":
+        card_edits.save_motion(run_dir, index, str(value), state["written"], files[0])
+    elif action == "look":
+        pictures = sorted({int(p) - 1 for p in value.get("pictures") or []})
+        if any(not 0 <= p < len(state["sheet"]) for p in pictures):
+            raise ValueError("This picture is not on the reference sheet.")
+        if len(pictures) > MAX_REFERENCE_PICTURES:
+            raise ValueError(f"H3 takes {MAX_REFERENCE_PICTURES} reference pictures besides the "
+                             "start frame; three to six is a good number.")
+        card_edits.save_look(run_dir, index, {"reference": bool(value.get("reference")),
+                                              "pictures": pictures})
+    elif action == "keep":
+        number = int(value)
+        if number != state["chosen"] or state["waiting"]:
+            card_edits.keep_clip(run_dir, index, number, files, _clip_path(run_dir, index + 1),
+                                 state["written"])
+    else:
+        raise ValueError(f"Unknown action '{action}'.")
+    return clip_state(project, index, boxes)
+
+
 def change_card(project, index, action, value, boxes=None):
     """One press of a button in the card editor. Returns the new card_state()."""
     state = card_state(project, index, boxes)
@@ -6891,22 +6975,27 @@ def register_project_routes():
                                         request_.query.get("h3") == "1")
         return web.json_response(board)
 
-    @routes.get("/music_video/card")
-    async def _card(request_):
-        ask = request_.query
-        number = int(ask["card"]) if ask.get("card", "").isdigit() else -1
-        return web.json_response(await asyncio.to_thread(
-            card_state, ask.get("project", ""), number, ask))
-
-    @routes.post("/music_video/card")
-    async def _change_card(request_):
-        try:
-            ask = await request_.json()
+    def serve_editor(kind, state, change):
+        """GET and POST /music_video/card or /music_video/clip, for the editor windows."""
+        @routes.get(f"/music_video/{kind}")
+        async def _show(request_):
+            ask = request_.query
+            number = int(ask[kind]) if ask.get(kind, "").isdigit() else -1
             return web.json_response(await asyncio.to_thread(
-                change_card, str(ask["project"]), int(ask["card"]), ask["action"],
-                ask.get("value"), ask.get("boxes") or {}))
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+                state, ask.get("project", ""), number, ask))
+
+        @routes.post(f"/music_video/{kind}")
+        async def _change(request_):
+            try:
+                ask = await request_.json()
+                return web.json_response(await asyncio.to_thread(
+                    change, str(ask["project"]), int(ask[kind]), ask["action"],
+                    ask.get("value"), ask.get("boxes") or {}))
+            except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+
+    serve_editor("card", card_state, change_card)
+    serve_editor("clip", clip_state, change_clip)
 
     @routes.get("/music_video/status")
     async def _status(request_):
@@ -7196,7 +7285,7 @@ class LTXSegmentsRender(ForceRerunMixin):
 
         card_edits.clips_start(run_dir, {
             int(seg.get("segment_index", i)): (min(i, deck - 1), min(i + 1, deck - 1))
-            for i, seg in batch})
+            for i, seg in batch}, {i: _clip_path(run_dir, i) for i in already if seamless_chain})
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", id="neg", text=negative_prompt, clip=clip)
         sampler = graph.node("SamplerEulerAncestral", id="samp", eta=0.0, s_noise=1.0)
@@ -7559,6 +7648,30 @@ def _reference_choices(singing_clips, reference_clips, segments):
     return {**chosen, **singing}
 
 
+def _clip_looks(run_dir, singing_clips, reference_clips, segments):
+    """_reference_choices() with what was chosen for single clips in the clip editor, which
+    wins. {"pictures"} is there when pictures of the sheet were picked for that clip."""
+    special = _reference_choices(singing_clips, reference_clips, segments)
+    for i, entry in card_edits.load(run_dir)["clip_edits"].items():
+        look, i = entry.get("look"), int(i)
+        if look is None or i >= len(segments):
+            continue
+        if look["reference"]:
+            special.setdefault(i, {"words": "", "action": ""})
+            if look.get("pictures"):
+                special[i] = {**special[i], "pictures": look["pictures"]}
+        elif i in special and i not in _reference_choices(singing_clips, "", segments):
+            del special[i]
+    return special
+
+
+def _clip_files(run_dir, i):
+    """A clip, its last frame and its untrimmed video."""
+    path = _clip_path(run_dir, i)
+    return (path, _handoff_path(run_dir, i), os.path.join(
+        run_dir, "clips_untrimmed", os.path.basename(path).replace(".mp4", "_full.mp4")))
+
+
 def _same_model(pending, special):
     """The clips at the front of `pending` that render with one and the same H3 model."""
     out = []
@@ -7774,6 +7887,10 @@ def _song_slice(song, start, seconds):
     return {"waveform": part, "sample_rate": rate}
 
 
+# What a clip that is rendered again has to end on.
+CLIP_ENDS = ["next", "card", "free"]
+
+
 class MiniMaxSegmentsRender(ForceRerunMixin):
     """
     Renders the song's video segments with MiniMax H3, `segments_per_queue` at
@@ -7961,7 +8078,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         pending, _done = self._split_segments(segments[:max_segments], run_dir, resume)
         if not pending:
             return []
-        special = _reference_choices(singing_clips, reference_clips, segments)
+        special = _clip_looks(run_dir, singing_clips, reference_clips, segments)
         if special:     # a mistake in the box shows before H3 is loaded
             sheet = _sheet_pictures(run_dir)
             _picture_choices(reference_pictures, sheet, len(segments))
@@ -8004,7 +8121,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         segments_per_queue=0, resume=True, seamless_chain=True,
                         save_untrimmed=True, singing_clips="", reference_clips="",
                         ref_model=None, singer_image=None, place_image=None,
-                        reference_pictures=""):
+                        reference_pictures="", redo=None):
+        """`redo` renders one clip for the clip editor: {"clip", "end_image", "label",
+        "seed", "store"}, see StoryboardClipRedo."""
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -8019,7 +8138,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                              f"got {images.shape[0]}. Render the deck in Part 2 first.")
         deck = images.shape[0]
         wanted = segments[:max_segments]
-        special = _reference_choices(singing_clips, reference_clips, segments)
+        special = _clip_looks(run_dir, singing_clips, reference_clips, segments)
         raw_prompts = prompts
         prompts = [h3_prompt.finish(
             prompts[i] if i < len(prompts) else "Smooth cinematic motion",
@@ -8044,6 +8163,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "Singing or reference clips use another H3 model than the rest, and a queue "
                     "renders with one of them. Switch 'resume' back on; to redo clips, delete "
                     "their clip_NNN.mp4 files.")
+        if redo:
+            batch = [(redo["clip"], wanted[redo["clip"]])]
+            pending, already = batch, [i for i in range(len(wanted)) if i != redo["clip"]]
         # One H3 model per queue: stop where the kind changes.
         batch = _same_model(batch, special)
         remaining_after = len(pending) - len(batch)
@@ -8051,6 +8173,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         song, pictures, wordless = None, {}, []
         sheet = _sheet_pictures(run_dir)
         chosen = _picture_choices(reference_pictures, sheet, len(segments)) if special else {}
+        for i, look in special.items():
+            if look.get("pictures"):
+                if max(look["pictures"]) >= len(sheet):
+                    raise ValueError(f"Clip {i + 1}: a picture chosen in the clip editor is not "
+                                     "on the reference sheet any more. Choose again there.")
+                chosen[i] = look["pictures"]
         notes = _picture_notes(reference_pictures, sheet, *(
             0 if batch is None else batch.shape[0] for batch in (singer_image, place_image))
             ) if special else {}
@@ -8064,7 +8192,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             prompts[i] = h3_prompt.build_reference(
                 raw_prompts[i] if i < len(raw_prompts) else "Smooth cinematic motion",
                 [picture[:-1] for picture in pictures[i]],
-                language=data.get("language", ""), **special[i])
+                language=data.get("language", ""), words=special[i]["words"],
+                action=special[i]["action"])
         if by_reference:
             if ref_model is None:
                 raise ValueError("singing_clips and reference_clips need the MiniMax H3 ref2va "
@@ -8086,7 +8215,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 f" Clips : {clips_dir or '(no run_dir)'}",
                 *_old_numbers_note(run_dir),
                 " Nothing to render - the stitcher can build the final cut.",
-                " To redo some, delete those clip_NNN.mp4 files and queue again;",
+                " To redo one, press 'open clip' in CLIP TABLE;",
                 " to redo all of them, switch 'resume' to 're-render every clip'.",
                 f" For a new video, set 'project' on 'Save the run' to '{NEW_PROJECT}'.",
                 "=" * 78])
@@ -8102,10 +8231,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                     "result": ("all clips already rendered", done, 0)}
 
         # A ref2va clip is not drawn towards its last card.
-        card_edits.clips_start(run_dir, {
-            int(seg.get("segment_index", i)): {min(i, deck - 1),
-                                               min(i if by_reference else i + 1, deck - 1)}
-            for i, seg in batch})
+        if not redo:
+            card_edits.clips_start(run_dir, {
+                int(seg.get("segment_index", i)): {min(i, deck - 1),
+                                                   min(i if by_reference else i + 1, deck - 1)}
+                for i, seg in batch},
+                {i: _clip_path(run_dir, i) for i in already if seamless_chain})
         graph = GraphBuilder()
         used_model = ref_model if by_reference else model
         # The ref2va recipe was tuned with euler, whatever the other clips use.
@@ -8164,6 +8295,12 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 end_desc = ("free, guided by "
                             + (f"pictures: {shown}" if kinds else "the prompt only")
                             + (", locked to the song" if singing else ""))
+            # A redone clip can be held to a picture at its last kept frame, so that the
+            # clip after it still fits.
+            hold = redo["end_image"] if redo else None
+            if hold is not None:
+                end_src, end_desc = hold, redo["label"]
+            clip_seed = redo["seed"] if redo else seed + i
 
             banner_text = (
                 "=" * 62 + "\n"
@@ -8172,7 +8309,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 f" Timecode : {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}   ({duration:.2f}s -> {frames} frames, {keep} kept)\n"
                 f" First    : {start_desc}\n"
-                f" Last     : {end_desc}   seed {seed + i}\n"
+                f" Last     : {end_desc}   seed {clip_seed}\n"
                 f" Lyric    : {_wrap(special[i]['words'] if singing else str(seg.get('lyrics', '-')), 50, 12)}\n"
                 + "-" * 62 + "\n"
                 " MOTION PROMPT sent to MiniMax H3:\n"
@@ -8209,8 +8346,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                   width=width, height=height, length=frames,
                                   first_frame=first.out(0), last_frame=last.out(0))
                 positive, latent = cond.out(0), cond.out(1)
+            if hold is not None:
+                # The spare frames after this one are cut off.
+                positive = graph.node("MiniMaxH3AddGuide", id=f"hold{i}", positive=positive,
+                                      latent=latent, vae=video_vae, image=last.out(0),
+                                      frame_idx=repeated + keep - 1).out(0)
 
-            noise = graph.node("RandomNoise", id=f"noise{i}", noise_seed=seed + i)
+            noise = graph.node("RandomNoise", id=f"noise{i}", noise_seed=clip_seed)
             guider = graph.node("BasicGuider", id=f"guide{i}", model=used_model,
                                 conditioning=positive)
             sampled = graph.node("SamplerCustomAdvanced", id=f"ks{i}",
@@ -8267,13 +8409,20 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 saver_kwargs["untrimmed"] = full.out(0)
             if chain is not None:
                 saver_kwargs["after"] = chain.out(0)
-            chain = graph.node("SegmentVideoSaver", id=f"save{i}", **saver_kwargs)
+            if redo:
+                chain = graph.node("GAPStoreClipTry", id=f"save{i}", video=video.out(0),
+                                   last_frame=handoff.out(0), made=redo["store"],
+                                   run=os.path.basename(run_dir), clip_index=i,
+                                   **({"untrimmed": saver_kwargs["untrimmed"]}
+                                      if save_untrimmed else {}))
+            else:
+                chain = graph.node("SegmentVideoSaver", id=f"save{i}", **saver_kwargs)
 
             plan_rows.append(
                 f" clip {i + 1:>3}/{len(wanted)}  {_fmt_time(seg.get('start_time', 0))} -> "
                 f"{_fmt_time(seg.get('end_time', 0))}  {duration:5.2f}s -> {frames} frames, {keep} kept  "
                 + (f"{'singing' if singing else 'reference'} clip, {end_desc}  " if by_reference
-                   else f"cards {a + 1}->{b + 1}  ") + f"seed {seed + i}\n"
+                   else f"cards {a + 1}->{b + 1}  ") + f"seed {clip_seed}\n"
                 f"     {_wrap(prompt, 70, 5)}")
 
         bar = "=" * 78
@@ -8346,6 +8495,152 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         return {"ui": {"text": (plan,), "gap_board": (json.dumps(board),)},
                 "expand": graph.finalize(),
                 "result": (chain.out(0), plan, len(batch))}
+
+
+class StoryboardClipRedo:
+    """
+    Renders a new version of one finished MiniMax H3 clip of a saved project. The editor in
+    CLIP TABLE queues this node by itself, with the models and settings of the clip render
+    node, so no other step of the workflow runs.
+    """
+    @classmethod
+    def INPUT_TYPES(cls):
+        known = MiniMaxSegmentsRender.INPUT_TYPES()
+        given = {**known["required"], **known["optional"]}
+        return {
+            "required": {
+                "project": ("STRING", {"default": "", "tooltip": "Folder name of the project."}),
+                "clip_number": ("INT", {"default": 1, "min": 1, "max": 9999}),
+                "end_on": (CLIP_ENDS, {"tooltip": "What the clip has to end on. 'next' is the "
+                                                  "frame the next clip starts from."}),
+                "model": ("MODEL", {"tooltip": "The H3 model for this clip: ref2va for singing "
+                                               "and reference clips, otherwise fl2va."}),
+                **{name: (given[name][0], {k: v for k, v in given[name][1].items() if k != "lazy"})
+                   for name in ("clip", "video_vae", "audio_vae", "width", "height", "fps",
+                                "steps", "sampler_name", "scheduler")},
+            },
+            "optional": {name: given[name] for name in (
+                "seamless_chain", "save_untrimmed", "singing_clips", "reference_clips",
+                "reference_pictures", "singer_image", "place_image")},
+        }
+
+    RETURN_TYPES = ("VIDEO", )
+    RETURN_NAMES = ("NEW_CLIP", )
+    FUNCTION = "redo"
+    OUTPUT_NODE = True
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
+    DESCRIPTION = "Used by the clip editor in CLIP TABLE to render one clip again."
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def redo(self, project, clip_number, end_on, model, clip, video_vae, audio_vae, width,
+             height, fps, steps, sampler_name, scheduler, seamless_chain=True,
+             save_untrimmed=True, singing_clips="", reference_clips="", reference_pictures="",
+             singer_image=None, place_image=None):
+        from PIL import Image
+
+        saved = _saved_project(project)
+        if not saved:
+            raise ValueError(f"Project '{project}' was not found in {_runs_root()}.")
+        run_dir, data = saved
+        data["run_dir"] = run_dir
+        segments, i = data.get("segments") or [], clip_number - 1
+        files = _clip_files(run_dir, i)
+        if i >= len(segments) or not os.path.isfile(files[0]):
+            raise ValueError(f"Clip {clip_number} is not rendered yet. Queue the workflow for that.")
+
+        written = data.get("animation_prompts") or []
+        edits = card_edits.load(run_dir)
+        reference = i in _clip_looks(run_dir, singing_clips, reference_clips, segments)
+        images = StoryboardCardLoader().load_cards(json.dumps(data), run_dir,
+                                                   require_complete=False)["result"][0]
+        end_image, label, holds = None, "", 0
+        if end_on == "next":
+            path, holds = card_edits.start_frame(run_dir, edits, i, _clip_path(run_dir, i + 1),
+                                                 files[0], files[1])
+            if not path:
+                raise ValueError(f"Clip {i + 2} is not rendered, or the frame it starts from was "
+                                 f"not saved. Let clip {i + 1} end on its card instead.")
+            end_image, label = _load_picture(path), f"the frame clip {i + 2} starts from"
+        elif end_on == "card" and reference:
+            end_image, label = images[i + 1:i + 2], f"card {i + 2}"
+        elif end_on == "free" and not reference:
+            raise ValueError("Only a reference or singing clip can end freely.")
+        if end_image is not None:
+            _require_core_nodes("MiniMaxH3AddGuide")
+        # The size of the finished clips: joining them needs one size.
+        if os.path.isfile(files[1]):
+            with Image.open(files[1]) as picture:
+                width, height = picture.size
+
+        seed = card_edits.new_seed()
+        cards = {i} if reference and end_on != "card" else {i, i + 1}
+        previous = _clip_path(run_dir, i - 1)
+        store = {"words": card_edits.motion_prompts(edits, written)[i], "seed": seed,
+                 "cards": card_edits.cards_in_use(edits, cards), "holds": holds,
+                 "prev": (card_edits.clip_in_use(edits, i - 1, previous)
+                          if seamless_chain and i and os.path.isfile(previous) else None)}
+        made = MiniMaxSegmentsRender().render_segments(
+            False, model, clip, video_vae, audio_vae, images, json.dumps(written),
+            json.dumps(data), run_dir, width, height, fps, 0, steps, sampler_name, scheduler,
+            seamless_chain=seamless_chain, save_untrimmed=save_untrimmed,
+            singing_clips=singing_clips, reference_clips=reference_clips, ref_model=model,
+            singer_image=singer_image, place_image=place_image,
+            reference_pictures=reference_pictures,
+            redo={"clip": i, "end_image": end_image, "label": label, "seed": seed,
+                  "store": json.dumps(store)})
+        return {"expand": made["expand"], "result": (made["result"][0],)}
+
+
+class GAPStoreClipTry:
+    """Internal: saves a new version of one clip beside the one in use."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "video": ("VIDEO", ),
+                "last_frame": ("IMAGE", ),
+                "run": ("STRING", {"default": ""}),
+                "clip_index": ("INT", {"default": 0, "min": 0, "max": 9999}),
+                "made": ("STRING", {"default": "{}"}),
+            },
+            "optional": {"untrimmed": ("VIDEO", )},
+        }
+
+    RETURN_TYPES = ("VIDEO", )
+    FUNCTION = "store"
+    CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
+
+    def store(self, video, last_frame, run, clip_index, made, untrimmed=None):
+        from PIL import Image
+        saved = _saved_project(run)
+        if not saved:
+            raise ValueError(f"Project '{run}' was not found in {_runs_root()}.")
+        run_dir, data = saved
+
+        def write(path, frame_path, full_path):
+            SegmentVideoSaver._write_mp4(video, path)
+            Image.fromarray(card_edits.to_array(last_frame[0])).save(frame_path)
+            if untrimmed is not None:
+                try:        # spare footage only, as in SegmentVideoSaver
+                    SegmentVideoSaver._write_mp4(untrimmed, full_path)
+                except Exception as exc:
+                    _safe_print(f"[ClipEditor] The untrimmed copy could not be saved ({exc}).")
+
+        number = card_edits.add_clip_try(run_dir, clip_index, _clip_files(run_dir, clip_index),
+                                         write, json.loads(made),
+                                         (data.get("animation_prompts") or [])[clip_index])
+        _safe_print(f"[ClipEditor] Clip {clip_index + 1}: version {number} is ready. Choose it, "
+                    "or keep the old one, in CLIP TABLE.")
+        if ComfyInputImpl is not None:      # the file, not a gigabyte of frames
+            video = ComfyInputImpl.VideoFromFile(card_edits.try_path(
+                run_dir, card_edits.clip_entry(card_edits.load(run_dir), clip_index), number,
+                card_edits.CLIP_TRIES))
+        news = json.dumps({"run": run, "clip": clip_index, "try": number})
+        return {"ui": {"gap_clip": (news,)}, "result": (video, )}
 
 
 class SegmentVideoSaver(ForceRerunMixin):
