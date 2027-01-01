@@ -6893,6 +6893,10 @@ def clip_state(project, index, boxes=None):
             "pictures": [p + 1 for p in (look or {}).get("pictures", [])],
             "nextStart": bool(card_edits.start_frame(run_dir, edits, index, next_clip,
                                                      files[0], files[1])[0]),
+            # The next clip was made before the card between the two changed.
+            "endCardChanged": os.path.isfile(next_clip) and index + 1 in
+            card_edits.changed_cards(edits, index + 1, next_clip),
+            "previousWaiting": bool(index and card_edits.clip_entry(edits, index - 1).get("waiting")),
             "startsFromOld": rendered and card_edits.starts_from_old(
                 edits, index, files[0], _clip_path(run_dir, index - 1) if index else ""),
             "promptNewer": rendered and card_edits.motion_is_newer(edits, index, files[0]),

@@ -1339,6 +1339,18 @@ try:
     check("clip editor: and the next try is held to the same old frame", abs(float(only_(
         redo_clip("next"), "SegmentNowRendering")[0]["end_image"].mean()) * 255 - 22) < 1)
 
+    check("clip editor: nothing changed, so the next clip's first frame is the end",
+          not of_(1)["endCardChanged"] and not of_(2)["previousWaiting"])
+    press(2, "redo", True)
+    new_card_ = [i for t, i in deck_nodes() if t == "GAPStoreCardTry"][-1]
+    cm["GAPStoreCardTry"]().store(grey(210), in_use=grey(20), **{
+        k: v for k, v in new_card_.items() if k not in ("image", "in_use")})
+    press(2, "keep", 2)
+    check("clip editor: a new card between two clips is the end of the first",
+          [of_(i)["endCardChanged"] for i in range(3)] == [False, True, False])
+    press(2, "keep", 1)
+    check("clip editor: the old card back, the old end back", not of_(1)["endCardChanged"])
+
     turn(1, "look", {"reference": True, "pictures": [1, 3]})
     look_ = redo_clip("free")
     refs_ = only_(look_, "MiniMaxH3ReferenceToVideo")
@@ -1355,6 +1367,8 @@ try:
           sorted(n._clip_looks(redo_run, "", "1", segs[:3])) == [1]
           and sorted(n._clip_looks(redo_run, "1: la", "", segs[:3])) == [0, 1])
     finish_(look_)
+    check("clip editor: the next clip says that a version waits before it",
+          [of_(i)["previousWaiting"] for i in range(3)] == [False, False, True])
     turn(1, "keep", 3)
     check("clip editor: the next clip is marked after another ending", of_(2)["startsFromOld"]
           and [r["startsFromOld"] for r in n._board_rows(segs[:3], [], redo_run)]

@@ -8,9 +8,10 @@
  * "Render clip" queues StoryboardClipRedo with the models and settings of the MiniMax H3
  * render node. The window itself is in editorwindow.js.
  */
-import { DIM, EditorWindow, NEW, button, make, open, redrawTable, renderAlone, viewURL,
+import { DIM, EditorWindow, NEW, button, isRendering, make, open, redrawTable, renderAlone, viewURL,
 } from "./editorwindow.js";
 import { openCard } from "./cardeditor.js";
+import { nodesOf, valueOf } from "./project.js";
 
 const SHARED = ["clip", "video_vae", "audio_vae", "width", "height", "fps", "steps",
   "sampler_name", "scheduler", "seamless_chain", "save_untrimmed", "singing_clips",
@@ -29,6 +30,8 @@ function fromPipeline(link, output, seen = new Set()) {
     .includes(node.class_type)
     || Object.values(node.inputs).some((value) => fromPipeline(value, output, seen));
 }
+
+const chained = () => valueOf(nodesOf("MiniMaxSegmentsRender")[0], "seamless_chain") !== false;
 
 const renderClip = (project, clip, end, reference) => renderAlone({
   kind: "clip", project, numbers: [clip], type: "StoryboardClipRedo",
@@ -108,10 +111,22 @@ class ClipEditor extends EditorWindow {
     const videos = this.versions("This clip is not rendered yet. Queue the workflow for that; "
       + "it uses the words and pictures chosen here.");
 
+    this.endNote = make("div");
+    this.endBox = make("div", { display: this.shown.used ? "flex" : "none", gap: "10px",
+      alignItems: "center", flexWrap: "wrap", marginBottom: "10px" });
     const notes = make("div", { color: NEW });
     const note = (text) => notes.appendChild(make("div", {}, text));
     if (s.changed.length) note(`The clip in use was made before card ${s.changed.join(" and ")} changed.`);
+    notes.appendChild(this.endNote);
+    if (s.changed.includes(number) && s.clip && chained()) {
+      note(`A new version starts on the last frame of clip ${number - 1}, not on card ${number}. `
+        + `Redo clip ${number - 1} first if it should show the new card.`);
+    }
     if (s.promptNewer) note("The clip in use was rendered with an earlier motion prompt.");
+    if (s.previousWaiting || isRendering("clip", this.project, s.clip - 1)) {
+      note(`Clip ${number - 1} has a new version coming or waiting. This clip starts from the one `
+        + `in use, so choose in clip ${number - 1} before you render this one.`);
+    }
     if (s.startsFromOld) {
       note(`Clip ${number - 1} was replaced after this clip was made, so the two may not join well. `
         + "Render this clip again if the cut jumps.");
@@ -130,6 +145,7 @@ class ClipEditor extends EditorWindow {
     const foot = this.footer(
       () => renderClip(this.project, s.clip, this.endOn(), this.state.reference),
       "Renders this clip only, with a new seed. The clip in use stays.", ...cards);
+    foot.prepend(this.endBox);
     const after = make("div", { color: DIM }, "When you have chosen your clips, queue the workflow "
       + "once to join the whole video again. Finished clips are not rendered again.");
 
@@ -141,17 +157,19 @@ class ClipEditor extends EditorWindow {
   ends() {
     const s = this.state, next = s.clip + 2;
     return [
-      ...(s.nextStart ? [["next", `the frame clip ${next} starts from, so the cut still fits`]] : []),
+      ...(s.nextStart ? [["next", `the frame clip ${next} starts from now`]] : []),
       ["card", `card ${next}`],
       ...(s.reference ? [["free", "whatever the prompt leads to"]] : []),
     ];
   }
 
+  // A card that changed since the next clip was made is where the video should go now.
   // Without a next clip to fit, a reference clip ends as it does in a normal queue.
   endOn() {
     const ends = this.ends().map(([name]) => name);
     if (ends.includes(this.end)) return this.end;
-    return ends[0] === "next" ? "next" : ends.at(-1);
+    if (ends[0] !== "next") return ends.at(-1);
+    return this.state.endCardChanged ? "card" : "next";
   }
 
   // Saves the choice of pictures at once; the videos keep playing.
@@ -204,15 +222,38 @@ class ClipEditor extends EditorWindow {
       parts.push(sheet);
     }
 
-    const row = make("label", { display: "flex", gap: "8px", alignItems: "center",
-      marginTop: "10px", flexWrap: "wrap" }, "End on");
+    this.pictures.replaceChildren(...parts);
+    this.drawEnd();
+  }
+
+  // Next to "Render clip", so that it is always in view. The note under the videos says it too.
+  drawEnd() {
+    const s = this.state, next = s.clip + 2;
+    const label = make("label", { display: "flex", gap: "8px", alignItems: "center" }, "End on");
     const select = make("select", { font: "inherit", background: "#151a21", color: "#eef2f7",
       border: "1px solid #3a4556", borderRadius: "5px", padding: "6px" });
     for (const [name, text] of this.ends()) select.add(new Option(text, name));
     select.value = this.endOn();
-    select.addEventListener("change", () => { this.end = select.value; });
-    row.appendChild(select);
-    if (this.shown.used) parts.push(row);
-    this.pictures.replaceChildren(...parts);
+    select.addEventListener("change", () => {
+      this.end = select.value;
+      this.drawEnd();
+      this.endBox.querySelector("select").focus();
+    });
+    label.appendChild(select);
+
+    let why = "";
+    if (s.nextStart && select.value === "next") {
+      why = s.endCardChanged ? `This is the old picture: card ${next} changed after clip ${next} `
+        + "was made." : `The cut to clip ${next} still fits.`;
+    } else if (s.nextStart) {
+      why = (s.endCardChanged && select.value === "card" ? `Card ${next} changed after clip `
+        + `${next} was made. ` : "") + `Render clip ${next} again after you choose this one.`;
+    }
+    this.endBox.replaceChildren(label, make("div", {
+      color: s.endCardChanged || select.value !== "next" ? NEW : DIM }, why));
+    if (s.changed.includes(next)) {
+      this.endNote.textContent = `A new version will end on ${select.selectedOptions[0].text}. `
+        + 'Change that in "End on" next to Render clip.';
+    }
   }
 }

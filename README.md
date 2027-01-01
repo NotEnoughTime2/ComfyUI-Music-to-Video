@@ -541,7 +541,9 @@ window plays the clip and shows its motion prompt.
   This choice belongs to the clip and wins over `reference_clips` and `reference_pictures`; a
   normal queue uses it too. A clip in `singing_clips` always uses pictures.
 * **End on** says where the clip has to arrive. The frame the next clip starts from keeps the cut
-  after it intact, so the next clip doesn't have to be rendered again. If you let the clip end
+  after it intact, so the next clip doesn't have to be rendered again. When the card between the
+  two changed after the next clip was made, the new card is preset instead. Redo the clips in
+  order then, and choose each one before you render the next. If you let the clip end
   elsewhere, the table says that the next clip starts from the one you replaced.
 * When you have chosen, queue the workflow once to join the video again. Finished clips are
   skipped.
