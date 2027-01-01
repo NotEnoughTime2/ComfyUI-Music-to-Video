@@ -115,11 +115,24 @@ def build(description, soundscape="", music=""):
             f"{MUSIC} {_one_line(music) or 'N/A'}")
 
 
-def finish(prompt, seconds):
-    """What H3 is sent. A prompt from an older run gets the fields here."""
+def _without_ending(text):
+    """A motion prompt for a clip that gets no end picture: nothing may point to one."""
+    text = re.sub(r"[^.\n]*\bpose, spacing and composition\b[^.\n]*\bPicture 2\b[^.\n]*\.", "", text)
+    text = re.sub(r",?\s*(?:as\s+)?(?:established by|per|of)\s+<?Picture 2\b>?", "", text)
+    text = re.sub(r"<?\bPicture 2\b>?", "the final framing", text)
+    return re.sub(r" {2,}", " ", re.sub(r" +(?=\n|$)", "", text))
+
+
+def finish(prompt, seconds, ends=True):
+    """What H3 is sent. A prompt from an older run gets the fields here. Without `ends` the
+    clip has a first frame only, which MiniMax's guide calls I2VA."""
     prompt = use_guide_terms(str(prompt or "").strip())
     if not is_h3_prompt(prompt):
         prompt = build(prompt)
+    if not ends:
+        prompt = re.sub(r"<?\bPicture 1\b>?", "<Picture 1>", _without_ending(prompt))
+        return ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from "
+                f"[Shot 1]) is fully referenced.\n\n{prompt}")
     return ("How the reference pictures align with the target video \u2014 Picture 1 (from Shot 1) "
             "aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns "
             f"with the {float(seconds):.2f}-second mark of the target video.\n\n{prompt}")

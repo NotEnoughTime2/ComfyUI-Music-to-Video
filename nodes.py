@@ -6896,6 +6896,10 @@ def clip_state(project, index, boxes=None):
             # The next clip was made before the card between the two changed.
             "endCardChanged": os.path.isfile(next_clip) and index + 1 in
             card_edits.changed_cards(edits, index + 1, next_clip),
+            # These start on their own card, whatever the clip before them ends on.
+            "cut": rendered and card_edits.is_cut(edits, index, files[0]),
+            "nextCut": os.path.isfile(next_clip) and card_edits.is_cut(
+                edits, index + 1, next_clip),
             "previousWaiting": bool(index and card_edits.clip_entry(edits, index - 1).get("waiting")),
             "startsFromOld": rendered and card_edits.starts_from_old(
                 edits, index, files[0], _clip_path(run_dir, index - 1) if index else ""),
@@ -7289,7 +7293,7 @@ class LTXSegmentsRender(ForceRerunMixin):
 
         card_edits.clips_start(run_dir, {
             int(seg.get("segment_index", i)): (min(i, deck - 1), min(i + 1, deck - 1))
-            for i, seg in batch}, {i: _clip_path(run_dir, i) for i in already if seamless_chain})
+            for i, seg in batch}, {i: _clip_path(run_dir, i) for i in already} if seamless_chain else None)
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", id="neg", text=negative_prompt, clip=clip)
         sampler = graph.node("SamplerEulerAncestral", id="samp", eta=0.0, s_noise=1.0)
@@ -8126,8 +8130,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         save_untrimmed=True, singing_clips="", reference_clips="",
                         ref_model=None, singer_image=None, place_image=None,
                         reference_pictures="", redo=None):
-        """`redo` renders one clip for the clip editor: {"clip", "end_image", "label",
-        "seed", "store"}, see StoryboardClipRedo."""
+        """`redo` renders one clip for the clip editor: {"clip", "free", "end_image",
+        "label", "seed", "store"}, see StoryboardClipRedo."""
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("MiniMaxSegmentsRender")
@@ -8146,7 +8150,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         raw_prompts = prompts
         prompts = [h3_prompt.finish(
             prompts[i] if i < len(prompts) else "Smooth cinematic motion",
-            _minimax_frames(float(seg.get("duration", MIN_SEGMENT_SEC)), fps) / float(fps))
+            _minimax_frames(float(seg.get("duration", MIN_SEGMENT_SEC)), fps) / float(fps),
+            ends=not (redo and redo["free"]))
             for i, seg in enumerate(wanted)]
 
         clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
@@ -8240,7 +8245,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 int(seg.get("segment_index", i)): {min(i, deck - 1),
                                                    min(i if by_reference else i + 1, deck - 1)}
                 for i, seg in batch},
-                {i: _clip_path(run_dir, i) for i in already if seamless_chain})
+                {i: _clip_path(run_dir, i) for i in already} if seamless_chain else None)
         graph = GraphBuilder()
         used_model = ref_model if by_reference else model
         # The ref2va recipe was tuned with euler, whatever the other clips use.
@@ -8304,6 +8309,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             hold = redo["end_image"] if redo else None
             if hold is not None:
                 end_src, end_desc = hold, redo["label"]
+            free = bool(redo) and redo["free"]
+            if free and not by_reference:
+                end_src, end_desc = start_src, "free, no end picture"
             clip_seed = redo["seed"] if redo else seed + i
 
             banner_text = (
@@ -8348,7 +8356,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 cond = graph.node("MiniMaxH3ImageToVideo", id=f"cond{i}",
                                   clip=clip, vae=video_vae, prompt=prompt,
                                   width=width, height=height, length=frames,
-                                  first_frame=first.out(0), last_frame=last.out(0))
+                                  first_frame=first.out(0),
+                                  **({} if free else {"last_frame": last.out(0)}))
                 positive, latent = cond.out(0), cond.out(1)
             if hold is not None:
                 # The spare frames after this one are cut off.
@@ -8516,7 +8525,8 @@ class StoryboardClipRedo:
                 "project": ("STRING", {"default": "", "tooltip": "Folder name of the project."}),
                 "clip_number": ("INT", {"default": 1, "min": 1, "max": 9999}),
                 "end_on": (CLIP_ENDS, {"tooltip": "What the clip has to end on. 'next' is the "
-                                                  "frame the next clip starts from."}),
+                                                  "frame the next clip starts from; 'free' "
+                                                  "gives H3 no end picture."}),
                 "model": ("MODEL", {"tooltip": "The H3 model for this clip: ref2va for singing "
                                                "and reference clips, otherwise fl2va."}),
                 **{name: (given[name][0], {k: v for k, v in given[name][1].items() if k != "lazy"})
@@ -8570,8 +8580,6 @@ class StoryboardClipRedo:
             end_image, label = _load_picture(path), f"the frame clip {i + 2} starts from"
         elif end_on == "card" and reference:
             end_image, label = images[i + 1:i + 2], f"card {i + 2}"
-        elif end_on == "free" and not reference:
-            raise ValueError("Only a reference or singing clip can end freely.")
         if end_image is not None:
             _require_core_nodes("MiniMaxH3AddGuide")
         # The size of the finished clips: joining them needs one size.
@@ -8580,10 +8588,11 @@ class StoryboardClipRedo:
                 width, height = picture.size
 
         seed = card_edits.new_seed()
-        cards = {i} if reference and end_on != "card" else {i, i + 1}
+        cards = {i} if end_on == "free" or reference and end_on != "card" else {i, i + 1}
         previous = _clip_path(run_dir, i - 1)
         store = {"words": card_edits.motion_prompts(edits, written)[i], "seed": seed,
                  "cards": card_edits.cards_in_use(edits, cards), "holds": holds,
+                 "cut": bool(i) and not seamless_chain,
                  "prev": (card_edits.clip_in_use(edits, i - 1, previous)
                           if seamless_chain and i and os.path.isfile(previous) else None)}
         made = MiniMaxSegmentsRender().render_segments(
@@ -8593,7 +8602,7 @@ class StoryboardClipRedo:
             singing_clips=singing_clips, reference_clips=reference_clips, ref_model=model,
             singer_image=singer_image, place_image=place_image,
             reference_pictures=reference_pictures,
-            redo={"clip": i, "end_image": end_image, "label": label, "seed": seed,
+            redo={"clip": i, "free": end_on == "free", "end_image": end_image, "label": label, "seed": seed,
                   "store": json.dumps(store)})
         return {"expand": made["expand"], "result": (made["result"][0],)}
 
