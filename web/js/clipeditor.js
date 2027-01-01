@@ -112,21 +112,14 @@ class ClipEditor extends EditorWindow {
       + "it uses the words and pictures chosen here.");
 
     this.endNote = make("div");
+    this.startNote = make("div");
     this.endBox = make("div", { display: this.shown.used ? "flex" : "none", gap: "10px",
       alignItems: "center", flexWrap: "wrap", marginBottom: "10px" });
     const notes = make("div", { color: NEW });
     const note = (text) => notes.appendChild(make("div", {}, text));
     if (s.changed.length) note(`The clip in use was made before card ${s.changed.join(" and ")} changed.`);
     notes.appendChild(this.endNote);
-    if (s.changed.includes(number) && s.clip && chained()) {
-      note(`A new version starts on the last frame of clip ${number - 1}, not on card ${number}. `
-        + `Redo clip ${number - 1} first if it should show the new card.`);
-    }
     if (s.promptNewer) note("The clip in use was rendered with an earlier motion prompt.");
-    if (s.previousWaiting || isRendering("clip", this.project, s.clip - 1)) {
-      note(`Clip ${number - 1} has a new version coming or waiting. This clip starts from the one `
-        + `in use, so choose in clip ${number - 1} before you render this one.`);
-    }
     if (s.startsFromOld) {
       note(`Clip ${number - 1} was replaced after this clip was made, so the two may not join well. `
         + "Render this clip again if the cut jumps.");
@@ -149,9 +142,41 @@ class ClipEditor extends EditorWindow {
     const after = make("div", { color: DIM }, "When you have chosen your clips, queue the workflow "
       + "once to join the whole video again. Finished clips are not rendered again.");
 
-    this.box.replaceChildren(head, videos, this.strip(), notes, words, this.pictures, foot,
+    this.box.replaceChildren(head, videos, this.strip(), this.startNote, notes, words, this.pictures, foot,
       after);
     this.progress();
+  }
+
+  // Where the clip starts surprises people, and the clip before may still be changing.
+  drawStart() {
+    const s = this.state, number = s.clip + 1, before = `clip ${number - 1}`;
+    if (!s.clip || !chained()) return;
+    const busy = isRendering("clip", this.project, s.clip - 1);
+    const old = `A render now starts from the version in use. To start from the new one, `;
+    let warning = "";
+    if (busy) {
+      warning = `C${before.slice(1)} is ${busy === "queued" ? "still in the queue" : "rendering"}. `
+        + `${old}wait for it and press "Use this one" there first.`;
+    } else if (s.previousWaiting) {
+      warning = `C${before.slice(1)} has a new version waiting. ${old}press "Use this one" there first.`;
+    } else if (s.changed.includes(number)) {
+      warning = `Redo ${before} first if this clip should show the new card ${number}.`;
+    }
+    this.startNote.replaceChildren(
+      make("div", { color: DIM }, `A new version starts on the last frame of ${before}, `
+        + `not on card ${number}.`), make("div", { color: NEW }, warning));
+  }
+
+  progress(failed) {
+    super.progress(failed);
+    if (this.line) this.drawStart();
+  }
+
+  arrived(kind, run, number) {
+    if (kind === "clip" && this.state?.run === run && number === this.number - 1) {
+      this.state.previousWaiting = true;
+    }
+    super.arrived(kind, run, number);
   }
 
   ends() {

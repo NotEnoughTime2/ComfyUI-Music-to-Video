@@ -540,6 +540,9 @@ window plays the clip and shows its motion prompt.
   you tick from the reference sheet, up to 8, so that a face, clothes or a place stay the same.
   This choice belongs to the clip and wins over `reference_clips` and `reference_pictures`; a
   normal queue uses it too. A clip in `singing_clips` always uses pictures.
+* A clip starts on the last frame of the clip before it, in the version that is in use, and not on
+  its card (see `seamless_chain` below). The window says so, and warns while the clip before is in
+  the queue, rendering, or has a new version that waits for **Use this one**.
 * **End on** says where the clip has to arrive. The frame the next clip starts from keeps the cut
   after it intact, so the next clip doesn't have to be rendered again. When the card between the
   two changed after the next clip was made, the new card is preset instead. Redo the clips in
