@@ -4485,7 +4485,7 @@ def _build_h3_motion_prompt(idx, seg, who, setting, motion_style, video_style, s
     sound = ("Low ambient sound of the location continues throughout" if no_people or abstract else
              "Low ambient sound of the location continues under soft footsteps, breathing and the "
              "rustle of clothing")
-    return h3_prompt.build(" ".join(parts), sound + ".", h3_prompt.describe_music(music, energy))
+    return h3_prompt.build(" ".join(parts), sound + ".")
 
 
 # ---------------------------------------------------------------------------
