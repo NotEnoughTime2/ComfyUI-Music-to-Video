@@ -5683,6 +5683,20 @@ def _missing_models(**inputs):
     return [name for name, value in inputs.items() if value is None]
 
 
+def _ask_for_models(needed):
+    """
+    Call this right before ComfyUI loads the lazy inputs in `needed`. ComfyUI only collects
+    the models of a finished job once its queue is empty, so when another job is waiting the
+    old H3 is still in memory while the new one loads: two at ~40 GB each. Nothing uses the
+    old one any more; this only collects it, and unloads no model that is still in use.
+    """
+    if needed:
+        gc.collect()
+        if mm is not None:
+            mm.soft_empty_cache()
+    return needed
+
+
 class StoryboardReferencesRender:
     """
     Renders every reference in the plan (the character, plus each location the
@@ -5761,7 +5775,7 @@ class StoryboardReferencesRender:
         """Ask for the image models only when a reference still has to be rendered."""
         needed = _missing_models(model=model, clip=clip, vae=vae)
         if force_rerun or not needed:
-            return needed
+            return _ask_for_models(needed)
         models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
                                                 ("model", "clip", "vae"))
         for i, ref in enumerate(json.loads(reference_plan).get("references") or []):
@@ -5771,7 +5785,7 @@ class StoryboardReferencesRender:
                                      i, seed, steps, cfg, sampler_name, scheduler,
                                      width, height, negative_prompt)
                 if not resume_cache.has_image(key):
-                    return needed
+                    return _ask_for_models(needed)
         return []
 
     def render_refs(self, force_rerun, model, clip, vae, reference_plan, width, height,
@@ -6076,7 +6090,7 @@ class StoryboardCardsRender:
         """Ask for the image models only when a card still has to be rendered."""
         needed = _missing_models(model=model, clip=clip, vae=vae)
         if force_rerun or not needed:
-            return needed
+            return _ask_for_models(needed)
         models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
                                                 ("model", "clip", "vae"))
         prompts = json.loads(prompt_list)
@@ -6092,7 +6106,7 @@ class StoryboardCardsRender:
         for i in range(min(len(prompts), required, max_cards)):
             entry = card_edits.card(edits, i)
             if entry.get("redo"):
-                return needed
+                return _ask_for_models(needed)
             if card_edits.pinned(run_dir, entry, card_edits.base(prompts[i], seed, width, height)):
                 continue
             denoise, start = 1.0, None
@@ -6105,7 +6119,7 @@ class StoryboardCardsRender:
             key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
                                  scheduler, width, height, negative_prompt, denoise, start)
             if not resume_cache.has_image(key):
-                return needed
+                return _ask_for_models(needed)
         return []
 
     def render_all(self, force_rerun, model, clip, vae, prompt_list, storyboard_data,
@@ -6303,9 +6317,9 @@ class StoryboardCardRedo:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL", ),
-                "clip": ("CLIP", ),
-                "vae": ("VAE", ),
+                "model": ("MODEL", {"lazy": True}),
+                "clip": ("CLIP", {"lazy": True}),
+                "vae": ("VAE", {"lazy": True}),
                 "project": ("STRING", {"default": "", "tooltip": "Folder name of the project."}),
                 "cards": ("STRING", {"default": "1", "tooltip": "Card numbers, e.g. 4, 8."}),
                 "steps": ("INT", {"default": 25, "min": 1, "max": 100}),
@@ -6337,6 +6351,9 @@ class StoryboardCardRedo:
     @classmethod
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
+
+    def check_lazy_status(self, model=None, clip=None, vae=None, **_):
+        return _ask_for_models(_missing_models(model=model, clip=clip, vae=vae))
 
     def redo(self, model, clip, vae, project, cards, steps, cfg, sampler_name, scheduler, seed,
              negative_prompt, reference_strength, use_references, words=""):
@@ -8160,7 +8177,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             _picture_choices(reference_pictures, sheet, len(segments))
             _picture_notes(reference_pictures, sheet)
         first = ({"ref_model": ref_model} if pending[0][0] in special else {"model": model})
-        return _missing_models(**first, clip=clip, video_vae=video_vae, audio_vae=audio_vae)
+        return _ask_for_models(_missing_models(**first, clip=clip, video_vae=video_vae,
+                                               audio_vae=audio_vae))
 
     @staticmethod
     def _reference_conditioning(graph, i, clip, video_vae, audio_vae, prompt, width, height,
@@ -8595,11 +8613,12 @@ class StoryboardClipRedo:
                 "end_on": (CLIP_ENDS, {"tooltip": "What the clip has to end on. 'next' is the "
                                                   "frame the next clip starts from; 'free' "
                                                   "gives H3 no end picture."}),
-                "model": ("MODEL", {"tooltip": "The H3 model for this clip: ref2va for singing "
-                                               "and reference clips, otherwise fl2va."}),
-                **{name: (given[name][0], {k: v for k, v in given[name][1].items() if k != "lazy"})
-                   for name in ("clip", "video_vae", "audio_vae", "width", "height", "fps",
-                                "steps", "sampler_name", "scheduler")},
+                "model": ("MODEL", {"lazy": True, "tooltip":
+                                    "The H3 model for this clip: ref2va for singing "
+                                    "and reference clips, otherwise fl2va."}),
+                **{name: given[name] for name in (
+                    "clip", "video_vae", "audio_vae", "width", "height", "fps", "steps",
+                    "sampler_name", "scheduler")},
             },
             "optional": {name: given[name] for name in (
                 "seamless_chain", "save_untrimmed", "singing_clips", "reference_clips",
@@ -8616,6 +8635,10 @@ class StoryboardClipRedo:
     @classmethod
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
+
+    def check_lazy_status(self, model=None, clip=None, video_vae=None, audio_vae=None, **_):
+        return _ask_for_models(_missing_models(model=model, clip=clip, video_vae=video_vae,
+                                               audio_vae=audio_vae))
 
     def redo(self, project, clip_number, end_on, model, clip, video_vae, audio_vae, width,
              height, fps, steps, sampler_name, scheduler, seamless_chain=True,
