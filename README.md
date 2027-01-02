@@ -634,12 +634,27 @@ switch off to go back to card-to-card starts.
 > its old boundaries. For a fully seamless result, delete the run's `clips/` folder (or
 > start a new run) and render step 3 again.
 
+**Stops at the cuts &mdash; `later_end_card` and `carry_motion` (MiniMax H3, off by default).**
+H3 often reaches the end card early and then holds it, so everything stands still until the cut, and
+the next clip sets off again. Two boxes on `MiniMaxSegmentsRender` work against that:
+
+* **later_end_card** places the end card 17 or 34 frames further past the cut, so the cut comes while
+  things still move. The clip ends short of its card, and every 17 frames take about 20% more render
+  time. The last clip of the song still ends on its card.
+* **carry_motion** starts a clip from the last 5 frames of the clip before instead of one still, so H3
+  sees the speed. Those frames are cut off again. If the clip before ends standing still, the
+  standstill is carried over too, so use the two together. It needs `seamless_chain`.
+
+Singing and reference clips use neither. The clip editor follows both boxes, but a clip that has to end
+on the frame the next clip starts from keeps its usual length: to see `later_end_card` there, set
+**End on** to the card and render the next clip again afterwards.
+
 **Untrimmed copies &mdash; `save_untrimmed` (MiniMax H3, on by default).** H3 only renders
 certain lengths, so most clips come out longer than their part of the song and are cut to fit the
 song. The whole clip, with H3's own sound, is also saved as
 `clips_untrimmed/clip_NNN_full.mp4`. The final video never uses these; they are there for
 editing by hand. A chained clip starts on a repeat of the previous clip's last frame, so in
-the untrimmed copy skip frame 1. The next clip continues from the frame at the cut, not from
+the untrimmed copy skip frame 1 (the first 5 with `carry_motion`). The next clip continues from the frame at the cut, not from
 the end of the untrimmed copy.
 
 #### Singing clips (MiniMax H3)

@@ -609,7 +609,9 @@
         true,
         "",
         "",
-        ""
+        "",
+        "off",
+        false
       ],
       "title": "RENDER CLIPS (MiniMax H3, resumable)",
       "color": "#432",

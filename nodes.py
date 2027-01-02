@@ -6742,6 +6742,29 @@ def _fit_prompt(text, max_chars, keep_tail=1):
     return " ".join(kept + tail)
 
 
+def _load_last_frames(run_dir, prev_idx):
+    """The last MOTION_FRAMES frames of a saved clip, or None when they can't be read.
+    The very last one comes from the handoff picture, which is not compressed."""
+    last = _load_handoff(run_dir, prev_idx)
+    path = _clip_path(run_dir, prev_idx)
+    if last is None or not os.path.isfile(path):
+        return None
+    height, width = last.shape[1:3]
+    try:
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-sseof", "-1", "-i", path, "-map", "0:v:0",
+                              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True, check=True).stdout
+        frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, height, width, 3)
+        if len(frames) < MOTION_FRAMES:
+            raise ValueError(f"only {len(frames)} frames")
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        _safe_print(f"[SegmentsRender] Could not read the last frames of {path}, so the next clip "
+                    f"starts from its last frame only: {exc}")
+        return None
+    before = torch.from_numpy(frames[-MOTION_FRAMES:-1].astype(np.float32) / 255.0)
+    return torch.cat([before, last])
+
+
 def _segments_cache_key(kwargs):
     """
     Cache key for the segment renderers, which render the song a few segments
@@ -7698,7 +7721,14 @@ class LTXSegmentsRender(ForceRerunMixin):
                 "result": (chain.out(0), plan, len(batch))}
 
 
-def _minimax_frames(duration, fps):
+# How much later than usual H3 meets the end card. It often arrives early and then stands
+# still, so the cut has to come before that. H3's lengths go in steps of 17 frames.
+LATER_END_CARDS = {"off": 0, "17 frames later": 17, "34 frames later": 34}
+# Frames of the clip before that show H3 how fast things move. The shortest run H3 takes.
+MOTION_FRAMES = 5
+
+
+def _minimax_frames(duration, fps, repeated=1):
     """
     Frame count MiniMax H3 will accept for a clip of `duration` seconds.
 
@@ -7711,10 +7741,10 @@ def _minimax_frames(duration, fps):
     of the song at every cut: at 24fps a 6s segment needs 144 frames and the nearest
     length is 141. The renderer cuts the surplus off before the clip is saved.
 
-    The two extra frames are the repeated first frame of a chained clip, and the
+    The extra frames are the `repeated` ones at the start of a chained clip, and the
     frame a segment can gain when its ends are rounded to whole frames.
     """
-    n = int(round(float(duration) * int(fps))) + 2
+    n = int(round(float(duration) * int(fps))) + 1 + int(repeated)
     return 5 + 17 * max(0, -(-(n - 5) // 17))
 
 
@@ -7973,7 +8003,7 @@ def _require_core_nodes(*names):
         return
     missing = [name for name in names if name not in core]
     if missing:
-        raise ValueError("Singing and reference clips need a newer ComfyUI: it has no "
+        raise ValueError("These clips need a newer ComfyUI: it has no "
                          + ", ".join(missing) + " node.")
 
 
@@ -8154,6 +8184,25 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                "Empty: one picture of the singer, and one of the place when "
                                "the clip is set there.",
                 }),
+                "later_end_card": (list(LATER_END_CARDS), {
+                    "default": "off",
+                    "tooltip": "H3 often reaches the end card early and then stands still until "
+                               "the cut. This places the card further past the cut, so the cut "
+                               "comes while things still move. The clip then ends short of its "
+                               "card, and every 17 frames take about 20% more render time. Not "
+                               "used for singing and reference clips, the last clip of the song, "
+                               "or a clip that has to end on the frame the next one starts from.",
+                }),
+                "carry_motion": ("BOOLEAN", {
+                    "default": False,
+                    "label_on": "start from the previous clip's last 5 frames",
+                    "label_off": "start from the previous clip's last frame",
+                    "tooltip": "One picture doesn't show H3 how fast things move. ON: it also gets "
+                               "the 4 frames before, which are cut off again. Needs "
+                               "seamless_chain. If the clip before ends standing still, that is "
+                               "carried over too, so use it with later_end_card. Not used for "
+                               "singing and reference clips.",
+                }),
                 "ref_model": ("MODEL", {"lazy": True, "tooltip":
                     "MiniMax H3 ref2va transformer, for singing_clips and reference_clips. "
                     "Only loaded when a queue renders such clips."}),
@@ -8247,7 +8296,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         segments_per_queue=0, resume=True, seamless_chain=True,
                         save_untrimmed=True, singing_clips="", reference_clips="",
                         ref_model=None, singer_image=None, place_image=None,
-                        reference_pictures="", redo=None):
+                        reference_pictures="", later_end_card="off", carry_motion=False,
+                        redo=None):
         """`redo` renders one clip for the clip editor: {"clip", "free", "end_image",
         "label", "seed", "store"}, see StoryboardClipRedo."""
         from comfy_execution.graph_utils import GraphBuilder
@@ -8265,12 +8315,30 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
         deck = images.shape[0]
         wanted = segments[:max_segments]
         special = _clip_looks(run_dir, singing_clips, reference_clips, segments)
+        free = bool(redo) and redo["free"]
+        hold = redo["end_image"] if redo else None
+        carry = bool(carry_motion and seamless_chain)
+
+        def clip_frames(i):
+            """How many frames H3 renders for this clip."""
+            duration = float(wanted[i].get("duration", MIN_SEGMENT_SEC))
+            if i in special:
+                return max(REFERENCE_MIN_FRAMES, _minimax_frames(duration, fps))
+            # A held or free ending has no card to move, and the song's last clip no cut.
+            later = (0 if free or hold is not None or i == len(segments) - 1
+                     else LATER_END_CARDS[later_end_card])
+            return _minimax_frames(duration, fps, MOTION_FRAMES if carry and i else 1) + later
+
         raw_prompts = prompts
         prompts = [h3_prompt.finish(
             prompts[i] if i < len(prompts) else "Smooth cinematic motion",
-            _minimax_frames(float(seg.get("duration", MIN_SEGMENT_SEC)), fps) / float(fps),
-            ends=not (redo and redo["free"]))
+            clip_frames(i) / float(fps),
+            ends=not free)
             for i, seg in enumerate(wanted)]
+
+        def board_rows(queued=()):
+            rows = _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck, queued=queued)
+            return [{**row, "frames": clip_frames(row["i"])} for row in rows]
 
         clips_dir = os.path.join(run_dir, "clips") if run_dir else ""
         pending, already = self._split_segments(wanted, run_dir, resume)
@@ -8333,6 +8401,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                                    "reference_clips")]
             if any(special[i]["words"] for i, _ in batch):
                 song = _load_song(data.get("audio_path"))
+        elif carry:
+            _require_core_nodes("MiniMaxH3AddGuide", "TrimAudioDuration")
 
         if not batch:
             done = "\n".join([
@@ -8352,8 +8422,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         "run": os.path.basename(run_dir or ""),
                         "total": len(wanted), "batch": 0, "done": len(already),
                         "remaining": 0,
-                        "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
-                                            frames_fn=_minimax_frames)}
+                        "rows": board_rows()}
             return {"ui": {"text": (done,), "gap_board": (json.dumps(finished),)},
                     "result": ("all clips already rendered", done, 0)}
 
@@ -8380,9 +8449,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             a = min(i, deck - 1)
             b = min(i + 1, deck - 1)
             duration = float(seg.get("duration", MIN_SEGMENT_SEC))
-            frames = _minimax_frames(duration, fps)
-            if by_reference:
-                frames = max(REFERENCE_MIN_FRAMES, frames)
+            frames = clip_frames(i)
             singing = by_reference and bool(special[i]["words"])
             prompt = prompts[i]
 
@@ -8392,11 +8459,16 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # stays the last-frame target the clip moves toward.
             start_src = images[a:a + 1]
             start_desc = f"card {a + 1}" + (f" (shared with clip {i})" if i > 0 else "")
-            repeated = 0      # 1 when this clip opens on a frame already shown
+            repeated = 0      # how many frames this clip opens on that were already shown
+            motion = None     # the clip before's last frames, when they are carried over
             if seamless_chain and i > 0:
                 if prev_handoff is not None and prev_i == i - 1:
                     start_src = prev_handoff.out(0)
                     repeated = 1
+                    if carry and not by_reference:
+                        motion = graph.node("ImageFromBatch", id=f"tail{i}", image=prev_kept.out(0),
+                                            batch_index=prev_keep - MOTION_FRAMES,
+                                            length=MOTION_FRAMES).out(0)
                     start_desc = (f"clip {i}'s actual final frame "
                                   f"(seamless chain, card {a + 1} as reference)")
                 else:
@@ -8407,6 +8479,14 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                         repeated = 1
                         start_desc = (f"clip {i}'s final frame from disk "
                                       f"(seamless chain, card {a + 1} as reference)")
+                        if carry and not by_reference:
+                            motion = _load_last_frames(run_dir, prev_seg_idx)
+                if motion is not None:
+                    start_src = (motion[:1] if isinstance(motion, torch.Tensor) else graph.node(
+                        "ImageFromBatch", id=f"open{i}", image=motion, batch_index=0,
+                        length=1).out(0))
+                    repeated = MOTION_FRAMES
+                    start_desc = f"clip {i}'s last {MOTION_FRAMES} frames (carry_motion)"
 
             # Exactly the frames this segment owns in the song reach the clip.
             song_first, owned = _segment_frames(seg, fps)
@@ -8424,10 +8504,8 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                             + (", locked to the song" if singing else ""))
             # A redone clip can be held to a picture at its last kept frame, so that the
             # clip after it still fits.
-            hold = redo["end_image"] if redo else None
             if hold is not None:
                 end_src, end_desc = hold, redo["label"]
-            free = bool(redo) and redo["free"]
             if free and not by_reference:
                 end_src, end_desc = start_src, "free, no end picture"
             clip_seed = redo["seed"] if redo else seed + i
@@ -8477,6 +8555,13 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                                   first_frame=first.out(0),
                                   **({} if free else {"last_frame": last.out(0)}))
                 positive, latent = cond.out(0), cond.out(1)
+                if motion is not None:
+                    moving = graph.node("ImageScale", id=f"sM{i}", image=motion,
+                                        upscale_method="lanczos", width=width, height=height,
+                                        crop="center")
+                    positive = graph.node("MiniMaxH3AddGuide", id=f"motion{i}", positive=positive,
+                                          latent=latent, vae=video_vae, image=moving.out(0),
+                                          frame_idx=0).out(0)
             if hold is not None:
                 # The spare frames after this one are cut off.
                 positive = graph.node("MiniMaxH3AddGuide", id=f"hold{i}", positive=positive,
@@ -8517,6 +8602,9 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                 clip_sound = full_sound = graph.node(
                     "VAEDecodeAudio", id=f"adec{i}",
                     samples=sampled.out(0), vae=audio_vae).out(0)
+                if motion is not None:      # the sound of the frames that are cut off goes too
+                    clip_sound = graph.node("TrimAudioDuration", id=f"atrim{i}", audio=full_sound,
+                                            start_index=repeated / fps, duration=keep / fps).out(0)
             video = graph.node("CreateVideo", id=f"vid{i}",
                                images=kept.out(0), audio=clip_sound,
                                fps=float(fps))
@@ -8524,7 +8612,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
             # The frame the NEXT segment starts from: the last one in the clip.
             handoff = graph.node("ImageFromBatch", id=f"hand{i}", image=kept.out(0),
                                  batch_index=keep - 1, length=1)
-            prev_handoff, prev_i = handoff, i
+            prev_handoff, prev_i, prev_kept, prev_keep = handoff, i, kept, keep
 
             saver_kwargs = dict(force_rerun=False, video=video.out(0), run_dir=run_dir,
                                 segment_index=int(seg.get("segment_index", i)) + 1,
@@ -8619,9 +8707,7 @@ class MiniMaxSegmentsRender(ForceRerunMixin):
                  "run": os.path.basename(run_dir or ""),
                  "total": len(wanted), "batch": len(batch),
                  "done": len(already), "remaining": remaining_after,
-                 "rows": _board_rows(wanted, prompts, run_dir, fps=fps, deck=deck,
-                                     queued={i for i, _ in batch},
-                                     frames_fn=_minimax_frames)}
+                 "rows": board_rows({i for i, _ in batch})}
 
         return {"ui": {"text": (plan,), "gap_board": (json.dumps(board),)},
                 "expand": graph.finalize(),
@@ -8654,7 +8740,7 @@ class StoryboardClipRedo:
             },
             "optional": {name: given[name] for name in (
                 "seamless_chain", "save_untrimmed", "singing_clips", "reference_clips",
-                "reference_pictures", "singer_image", "place_image")},
+                "reference_pictures", "later_end_card", "carry_motion", "singer_image", "place_image")},
         }
 
     RETURN_TYPES = ("VIDEO", )
@@ -8675,7 +8761,7 @@ class StoryboardClipRedo:
     def redo(self, project, clip_number, end_on, model, clip, video_vae, audio_vae, width,
              height, fps, steps, sampler_name, scheduler, seamless_chain=True,
              save_untrimmed=True, singing_clips="", reference_clips="", reference_pictures="",
-             singer_image=None, place_image=None):
+             later_end_card="off", carry_motion=False, singer_image=None, place_image=None):
         from PIL import Image
 
         saved = _saved_project(project)
@@ -8724,7 +8810,8 @@ class StoryboardClipRedo:
             seamless_chain=seamless_chain, save_untrimmed=save_untrimmed,
             singing_clips=singing_clips, reference_clips=reference_clips, ref_model=model,
             singer_image=singer_image, place_image=place_image,
-            reference_pictures=reference_pictures,
+            reference_pictures=reference_pictures, later_end_card=later_end_card,
+            carry_motion=carry_motion,
             redo={"clip": i, "free": end_on == "free", "end_image": end_image, "label": label, "seed": seed,
                   "store": json.dumps(store)})
         return {"expand": made["expand"], "result": (made["result"][0],)}
