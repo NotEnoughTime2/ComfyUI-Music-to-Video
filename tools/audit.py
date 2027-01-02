@@ -1462,7 +1462,8 @@ try:
           and "Picture 2 (from Shot 1)" in shots_("She waits.")
           and all("Picture 1 (from Shot 1)" in shots_(t) and "Picture 2 (from Shot 3)" in shots_(t)
                   for t in ("[Shot 1] A. [Shot 2] B. [Shot 3] At 00:04.000, the camera cuts to C.",
-                            "[Shot 1] A. [shot 2] B. [Shot 3] C, as in [Shot 1].")))
+                            "[Shot 1] A. [shot 2] B. [Shot 3] C, as in [Shot 1].",
+                            "[Shot 1] A. [Shot 2 ] B. [Shot 3 ] C.")))
     finish_(redo_clip("free", seamless_chain=False))
     turn(1, "keep", 3)
     check("clip editor: a clean cut starts on its own card", of_(1)["cut"] and of_(0)["nextCut"]
