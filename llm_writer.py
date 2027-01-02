@@ -335,10 +335,10 @@ The JSON object also needs "cast", the people the video follows:
    "face": "face shape; eyes: colour, shape, and set wide apart or close together;
             eyebrows; nose; mouth; ears: small, large, close to the head or sticking out;
             clean-shaven or the exact beard; one mark such as a scar, freckles or a dimple",
-   "hair": "colour, length, cut, texture and parting",
+   "hair": "colour and length, then the word hair, then cut, texture and parting",
    "build": "height, frame and posture",
    "upper": "everything worn above the waist, with colour, material, cut and wear; also
-             hats, glasses and jewellery",
+             hats, glasses and jewellery, never trousers or a skirt",
    "lower": "trousers or skirt, and shoes",
    "changes": [{"from_card": <number>, "upper": "...", "lower": "..."}]}
 ]
@@ -560,7 +560,9 @@ def _validate_stage_a(obj, no_people=False, card_count=0, strict_cast=False):
         references.append({
             "id": ref_id,
             "kind": kind,
-            "name": _clean(raw.get("name"), 80) or ref_id.replace("_", " "),
+            # The card prompts write "The {name} is ...": "The Car" would double it.
+            "name": re.sub(r"^(?:the|an?)\s+(?=\S)", "", _clean(raw.get("name"), 80), flags=re.I)
+                    or ref_id.replace("_", " "),
             "prompt": prompt,
         })
 

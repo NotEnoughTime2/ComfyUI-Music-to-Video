@@ -1083,6 +1083,44 @@ check("looks: the reference-picture prompt keeps the words", FACE_ in ref_ and "
 for bad_ in ([], [dict(DRIVER, face="a kind face")], [dict(DRIVER, hair="")]):
     check("looks: a vague cast is asked for again", raises(ch.read_cast, bad_, 4, True))
 
+# A real answer from Qwen4: no word "hair", and jeans under "upper" and "lower".
+ROAD_ = dict(DRIVER, hair="dark brown, short on sides with longer top pushed back",
+             upper="worn black leather jacket over a faded grey band t-shirt with cracked white print, "
+                   "dark indigo jeans",
+             lower="straight-leg dark wash denim jeans with wear at the knees, black work boots", changes=[])
+road_ = ch.read_cast([ROAD_], 9)
+full_ = ch.describe(road_[0])
+both_ = {"people": {"the driver": "body"}}
+check("looks: hair is called hair", "dark brown hair, short on sides" in full_, full_)
+check("looks: also in H3's short form", "with dark brown hair;" in ch.clip_people(both_, both_, road_, 1))
+check("looks: one pair of trousers", full_.count("jeans") == 1 and "dark wash denim jeans" in full_
+      and "cracked white print and straight-leg" in full_, full_)
+for said_, want_ in (("short, dark brown hair, wavy", "short dark brown hair, wavy"), ("bald", "bald"),
+                     ("black with grey streaks", "black hair with grey streaks"), ("a curly afro", "a curly afro"),
+                     ("tied back in a knot", "hair tied back in a knot"), ("", "")):
+    check("looks: hair line " + repr(said_), ch._hair(said_) == want_ and ch._hair(want_) == want_, ch._hair(said_))
+for said_, want_ in (("a black and white shirt and blue jeans with torn knees",
+                      ("a black and white shirt", "blue jeans with torn knees")),
+                     ("a jeans jacket, a cap", ("a jeans jacket, a cap", "")),
+                     ("a red dress with thin straps", ("a red dress with thin straps", ""))):
+    check("looks: trousers in " + repr(said_), ch._take_legwear(said_) == want_, ch._take_legwear(said_))
+moved_ = ch.read_cast([dict(ROAD_, lower="black work boots", changes=[
+    {"from_card": 3, "upper": "a white shirt, red shorts"}, {"from_card": 5, "upper": "a coat, dark indigo jeans"}])], 9)[0]
+check("looks: trousers named only under 'upper' are kept, as 'lower'",
+      [ch.worn_at(moved_, c)["lower"] for c in (1, 3, 5)] == [
+          t + ", black work boots" for t in ("dark indigo jeans", "red shorts", "dark indigo jeans")], moved_)
+typed_ = ch.edit_cast(road_, "hair: grey\nupper: a coat, white trousers")[0]["look"]
+check("looks: typed hair too, typed clothes stay as typed", typed_["hair"] == "grey hair"
+      and typed_["upper"] == "a coat, white trousers", typed_)
+saved_ = [{"name": "the driver", "look": {k: ROAD_[k] for k in ch.PARTS}, "changes": []}]
+check("looks: a cast saved before keeps its words", ch.edit_cast(saved_, "hair: grey")[0]["look"]
+      == dict(saved_[0]["look"], hair="grey"))
+names_ = lw._validate_stage_a({"subject": "a", "setting": "b", "references": [
+    {"id": str(i), "kind": "prop", "name": nm, "prompt": "p"} for i, nm in enumerate(
+        ("The Car", "a guitar", "Theatre Door", "An", "Anna"))]})["references"]
+check("reference names carry no article", [r["name"] for r in names_][1:]
+      == ["Car", "guitar", "Theatre Door", "An", "Anna"], names_)
+
 lw._open_writer = lambda *a, **k: ShelfWriter()
 old_, real_direct = n._OLD_STAGE_APPROACHES[0], lw.build_direction
 lw.build_direction = lambda band=False, audience=False, **kw: real_direct(**kw)
