@@ -63,7 +63,7 @@ except ImportError:
     ComfyInputImpl = None
 
 
-from . import card_edits, characters, conflicts, h3_prompt, model_files, resume_cache
+from . import card_edits, characters, conflicts, h3_image, h3_prompt, model_files, resume_cache
 from .llm_server import DEFAULT_SERVER as DEFAULT_LLM_SERVER
 
 
@@ -6000,6 +6000,45 @@ def _card_picture(graph, i, model, clip, vae, negative, latent, prompt, seed, st
     return graph.node("VAEDecode", id=f"vd{tag}{i}", samples=sampler.out(0), vae=vae)
 
 
+def _h3_card(plan, index, prompt, primary, entry=None, run_dir=""):
+    """
+    (prompt with the pictures described, [picture], [what each shows]) of one card for
+    MiniMax H3 Image. `primary` gives the main picture of a reference. Pictures ticked in the
+    card editor (`entry`) take the place of the ones chosen here.
+    """
+    ticked = ((entry or {}).get("look") or {}).get("pictures") or []
+    found = []
+    if ticked:
+        sheet = _sheet_pictures(run_dir)
+        for p in ticked:
+            if p >= len(sheet) or not os.path.isfile(sheet[p][0]):
+                raise ValueError(f"Reference picture {p + 1} of card {index + 1} is not on the "
+                                 "reference sheet any more. Choose again in the card editor.")
+            path, kind, name, view = sheet[p]
+            found.append((kind, name, view.replace("_", " "), _load_picture(path)))
+    else:
+        for ref in h3_image.references_of(plan, index, prompt):
+            picture = primary(ref["id"])
+            if picture is None:
+                raise ValueError(f"The reference picture of '{ref.get('name') or ref['id']}' is not "
+                                 "in the project's references folder. Queue the workflow once to "
+                                 "save the reference sheet.")
+            found.append((ref.get("kind"), ref.get("name") or ref["id"], "", picture))
+    return (prompt + h3_image.describe([(kind, name) for kind, name, _, _ in found]),
+            [picture for *_, picture in found],
+            [f"{name}, {view}" if view else name for _, name, view, _ in found])
+
+
+def _model_name(which, painter, connected):
+    """The file a card is rendered with, for the list of tries in the card editor."""
+    if which == h3_image.H3_IMAGE:
+        file = painter.files["h3_image_model"]
+    else:
+        found = re.search(r'"(?:unet_name|ckpt_name|model_name)": "([^"]+)"', connected or "")
+        file = found[1] if found else ""
+    return os.path.splitext(file.replace("\\", "/").split("/")[-1])[0]
+
+
 class StoryboardCardsRender:
     """
     Renders EVERY storyboard card in one queue.
@@ -6043,6 +6082,7 @@ class StoryboardCardsRender:
                     "tooltip": "How hard each card holds onto its reference image. "
                                "0 = ignore it, 1 = hug it closely (less freedom for the shot).",
                 }),
+                **h3_image.widgets(),
             },
             # Lets the image cache see which model files feed this node.
             "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
@@ -6056,6 +6096,11 @@ class StoryboardCardsRender:
     DESCRIPTION = ("Renders all N+1 storyboard cards in a single queue by expanding into one "
                    "sampler chain per card. CARD_REPORT names the project.json being read and "
                    "prints the exact prompt, reference and seed used for every card.")
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, h3_image_model="", h3_image_text_encoder="", h3_image_vae=""):
+        # A workflow that names a file someone else has must still render with Z-Image.
+        return True
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -6086,10 +6131,11 @@ class StoryboardCardsRender:
                           steps, cfg, sampler_name, scheduler, seed, negative_prompt,
                           max_cards, model=None, clip=None, vae=None, reference_images=None,
                           reference_plan=None, reference_strength=0.5, workflow_prompt=None,
-                          unique_id=None):
-        """Ask for the image models only when a card still has to be rendered."""
+                          unique_id=None, card_model=h3_image.CONNECTED, **_):
+        """Ask for the image models only when a card still has to be rendered with them."""
         needed = _missing_models(model=model, clip=clip, vae=vae)
-        if force_rerun or not needed:
+        h3 = card_model == h3_image.H3_IMAGE
+        if not needed or (force_rerun and not h3):
             return _ask_for_models(needed)
         models = resume_cache.model_fingerprint(workflow_prompt, unique_id,
                                                 ("model", "clip", "vae"))
@@ -6105,9 +6151,9 @@ class StoryboardCardsRender:
             ref_order = [r["id"] for r in (plan.get("references") or [])]
         for i in range(min(len(prompts), required, max_cards)):
             entry = card_edits.card(edits, i)
-            if entry.get("redo"):
+            if entry.get("redo") and card_edits.card_model(entry, card_model) != h3_image.H3_IMAGE:
                 return _ask_for_models(needed)
-            if card_edits.pinned(run_dir, entry, card_edits.base(prompts[i], seed, width, height)):
+            if h3 or card_edits.pinned(run_dir, entry, card_edits.base(prompts[i], seed, width, height)):
                 continue
             denoise, start = 1.0, None
             if ref_order:
@@ -6125,7 +6171,8 @@ class StoryboardCardsRender:
     def render_all(self, force_rerun, model, clip, vae, prompt_list, storyboard_data,
                    width, height, steps, cfg, sampler_name, scheduler, seed,
                    negative_prompt, max_cards, reference_images=None, reference_plan=None,
-                   reference_strength=0.5, workflow_prompt=None, unique_id=None):
+                   reference_strength=0.5, workflow_prompt=None, unique_id=None,
+                   card_model=h3_image.CONNECTED, h3_image_megapixels=4.0, **h3_files):
         from comfy_execution.graph_utils import GraphBuilder
 
         _stage_cleanup("StoryboardCardsRender")
@@ -6149,7 +6196,7 @@ class StoryboardCardsRender:
         redone, anew = [], []
 
         # Which reference does each card build on?
-        ref_order, assignment, ref_by_id = [], {}, {}
+        ref_order, assignment, ref_by_id, plan = [], {}, {}, {}
         if reference_images is not None and reference_plan:
             plan = json.loads(reference_plan)
             ref_order = [r["id"] for r in (plan.get("references") or [])]
@@ -6161,14 +6208,28 @@ class StoryboardCardsRender:
                             f"references but only {available} image(s) were supplied; "
                             "the extras will fall back to the first reference.")
             denoise = _card_denoise(reference_strength)
-            _safe_print(f"[StoryboardCardsRender] Building on references "
-                        f"(strength {reference_strength:.2f} -> denoise {denoise:.2f}).")
+            if card_model != h3_image.H3_IMAGE:
+                _safe_print(f"[StoryboardCardsRender] Building on references "
+                            f"(strength {reference_strength:.2f} -> denoise {denoise:.2f}).")
         else:
             denoise = 1.0
 
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", text=negative_prompt, clip=clip)
         latent = graph.node("EmptyLatentImage", width=width, height=height, batch_size=1)
+
+        looks = [card_edits.card_model(card_edits.card(edits, i), card_model)
+                 for i in range(count) if card_edits.card(edits, i).get("redo")]
+        painter = None
+        if h3_image.H3_IMAGE in [card_model, *looks]:
+            h3_image.require()
+            painter = h3_image.Painter(graph, h3_image.find_files(h3_files), h3_image_megapixels)
+            _safe_print("[StoryboardCardsRender] MiniMax H3 Image: "
+                        + ", ".join(painter.files.values()))
+
+        def primary(ref_id):
+            slot = min(ref_order.index(ref_id), int(reference_images.shape[0]) - 1)
+            return reference_images[slot:slot + 1]
 
         segments = data.get("segments", [])
         card_rows = []
@@ -6192,18 +6253,29 @@ class StoryboardCardsRender:
                              f"(reference image #{slot + 1})")
                 card_denoise = denoise
 
-            key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
-                                 scheduler, width, height, negative_prompt, card_denoise,
-                                 None if slot is None else ref_hash(slot))
             entry = card_edits.card(edits, i)
+            if card_model == h3_image.H3_IMAGE:
+                h3_text, h3_pictures, shown = _h3_card(plan, i, prompts[i], primary)
+                ref_label = ", ".join(shown) or "none"
+                card_denoise = 1.0
+                key = resume_cache.make_key(
+                    "image", models=painter.files, prompt=h3_text, seed=seed + i, width=width,
+                    height=height, megapixels=h3_image_megapixels, sampling=h3_image.SAMPLING,
+                    pictures=[resume_cache.image_hash(p[0]) for p in h3_pictures])
+            else:
+                key = self._card_key(models, prompts[i], i, seed, steps, cfg, sampler_name,
+                                     scheduler, width, height, negative_prompt, card_denoise,
+                                     None if slot is None else ref_hash(slot))
             made_for = card_edits.base(prompts[i], seed, width, height)
             chosen = "" if force_rerun else card_edits.pinned(run_dir, entry, made_for)
             cached = bool(key) and not force_rerun and resume_cache.has_image(key)
             sampling = dict(model=model, clip=clip, vae=vae, negative=negative, latent=latent,
                             steps=steps, cfg=cfg, sampler_name=sampler_name,
                             scheduler=scheduler, width=width, height=height,
-                            denoise=card_denoise)
-            if slot is not None and (entry.get("redo") or not (chosen or cached)):
+                            denoise=denoise if slot is not None else 1.0)
+            redo_model = card_edits.card_model(entry, card_model) if entry.get("redo") else None
+            if slot is not None and h3_image.CONNECTED in (
+                    redo_model, None if chosen or cached else card_model):
                 sampling["reference"] = graph.node(
                     "ImageFromBatch", id=f"rp{i}", image=reference_images, batch_index=slot,
                     length=1).out(0)
@@ -6221,7 +6293,11 @@ class StoryboardCardsRender:
                                      board=resume_cache.card_message(i, key))
                 reused += 1
             else:
-                decoded = _card_picture(graph, i, prompt=prompts[i], seed=seed + i, **sampling)
+                if card_model == h3_image.H3_IMAGE:
+                    decoded = painter.card(i, h3_text, seed + i, width, height, h3_pictures)
+                else:
+                    decoded = _card_picture(graph, i, prompt=prompts[i], seed=seed + i,
+                                            **sampling)
                 if key:
                     decoded = graph.node("GAPStoreCachedImage", id=f"store{i}",
                                          image=decoded.out(0), key=key,
@@ -6232,17 +6308,27 @@ class StoryboardCardsRender:
                 # The deck keeps the old picture until the new one is chosen. It goes
                 # through the node that saves the new one, so STOP 2 comes after that.
                 text, new_seed = card_edits.words(entry, prompts[i]), card_edits.new_seed()
-                fresh = _card_picture(graph, i, prompt=text, seed=new_seed, tag="new", **sampling)
+                if redo_model == h3_image.H3_IMAGE:
+                    new_text, new_pictures, _ = _h3_card(plan, i, text, primary, entry, run_dir)
+                    fresh = painter.card(f"new{i}", new_text, new_seed, width, height,
+                                         new_pictures)
+                else:
+                    fresh = _card_picture(graph, i, prompt=text, seed=new_seed, tag="new",
+                                          **sampling)
                 decoded = graph.node("GAPStoreCardTry", id=f"try{i}", image=fresh.out(0),
                                      run=os.path.basename(run_dir), card=i, words=text,
                                      seed=new_seed, made_for=json.dumps(made_for),
-                                     in_use=decoded.out(0))
+                                     in_use=decoded.out(0),
+                                     model=_model_name(redo_model, painter, models))
                 redone.append(i + 1)
             if combined is None:
                 combined = decoded
             else:
                 combined = graph.node("ImageBatch", id=f"cat{i}",
                                       image1=combined.out(0), image2=decoded.out(0))
+
+            if card_model == h3_image.H3_IMAGE and not chosen:
+                card_prompt = h3_text
 
             # Everything that decided THIS card, recorded next to the prompt
             # that was actually encoded - so a wrong-looking card can be traced
@@ -6275,10 +6361,15 @@ class StoryboardCardsRender:
                               title="CARD RENDER - the JSON this deck was built from")
             + [f" prompts   : {len(prompts)} in prompt_list, rendering {count}"
                + (f" (capped by max_cards={max_cards})" if required > max_cards else ""),
-               f" canvas    : {width}x{height}   {steps} steps   cfg {cfg}   "
-               f"{sampler_name}/{scheduler}",
+               (f" canvas    : {width}x{height}   {steps} steps   cfg {cfg}   "
+                f"{sampler_name}/{scheduler}") if card_model != h3_image.H3_IMAGE else
+               (f" canvas    : {width}x{height}, painted at "
+                f"{'x'.join(map(str, h3_image.canvas(width, height, h3_image_megapixels)))}   "
+                f"{h3_image.SAMPLING['steps']} steps   {painter.files['h3_image_model']}"),
                f" seeds     : {seed} .. {seed + count - 1}   (one per card)",
-               f" refs      : " + (f"{len(ref_order)} reference image(s), strength "
+               f" refs      : " + ("as reference pictures, named with each card"
+                                   if ref_order and card_model == h3_image.H3_IMAGE else
+                                   f"{len(ref_order)} reference image(s), strength "
                                    f"{reference_strength:.2f} -> denoise {denoise:.2f}"
                                    if ref_order else "not connected - cards render from scratch"),
                "=" * 78,
@@ -6338,7 +6429,9 @@ class StoryboardCardRedo:
                 "words": ("STRING", {"multiline": True, "default": "", "tooltip":
                                      "Prompt for a single card. Empty: the one saved in the "
                                      "editor."}),
+                **h3_image.widgets(),
             },
+            "hidden": {"workflow_prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("IMAGE", )
@@ -6352,11 +6445,26 @@ class StoryboardCardRedo:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def check_lazy_status(self, model=None, clip=None, vae=None, **_):
+    @classmethod
+    def VALIDATE_INPUTS(cls, h3_image_model="", h3_image_text_encoder="", h3_image_vae=""):
+        return True     # see StoryboardCardsRender
+
+    def check_lazy_status(self, project="", cards="", model=None, clip=None, vae=None,
+                          card_model=h3_image.CONNECTED, **_):
+        saved = _saved_project(project)
+        if saved:
+            edits = card_edits.load(saved[0])
+            chosen = _clip_numbers(cards, len(saved[1].get("prompt_list") or []), "cards", "card",
+                                   "this project's cards. They count from 1 to {}.")
+            if all(card_edits.card_model(card_edits.card(edits, i), card_model)
+                   == h3_image.H3_IMAGE for i in chosen):
+                return []
         return _ask_for_models(_missing_models(model=model, clip=clip, vae=vae))
 
     def redo(self, model, clip, vae, project, cards, steps, cfg, sampler_name, scheduler, seed,
-             negative_prompt, reference_strength, use_references, words=""):
+             negative_prompt, reference_strength, use_references, words="",
+             card_model=h3_image.CONNECTED, h3_image_megapixels=4.0, workflow_prompt=None,
+             unique_id=None, **h3_files):
         from comfy_execution.graph_utils import GraphBuilder
         from PIL import Image
 
@@ -6376,7 +6484,14 @@ class StoryboardCardRedo:
         _stage_cleanup("StoryboardCardRedo")
         graph = GraphBuilder()
         negative = graph.node("CLIPTextEncode", text=negative_prompt, clip=clip)
-        done = None
+        done, painter = None, None
+        connected = resume_cache.model_fingerprint(workflow_prompt, unique_id,
+                                                   ("model", "clip", "vae"))
+
+        def primary(ref_id):
+            path = card_edits.reference_file(run_dir, ref_id)
+            return _load_picture(path) if path else None
+
         for i in dict.fromkeys(chosen):
             card_file = _card_path(run_dir, i)
             if not os.path.isfile(card_file):
@@ -6385,27 +6500,42 @@ class StoryboardCardRedo:
             # The size of the deck, which the boxes may no longer say.
             with Image.open(card_file) as picture:
                 width, height = picture.size
-            reference, denoise = None, 1.0
-            if ref_order:
-                rid = (plan.get("assignment") or {}).get(str(i), ref_order[0])
-                path = card_edits.reference_file(run_dir, rid if rid in ref_order else ref_order[0])
-                if not path:
-                    raise ValueError(f"The reference picture of card {i + 1} ({rid}) is not in the "
-                                     "project's references folder. Queue the workflow once to save "
-                                     "the reference sheet.")
-                reference, denoise = _load_picture(path), _card_denoise(reference_strength)
+            entry = card_edits.card(edits, i)
             text = (words.strip() and len(chosen) == 1 and words) or card_edits.words(
-                card_edits.card(edits, i), prompts[i])
+                entry, prompts[i])
             new_seed = card_edits.new_seed()
-            latent = graph.node("EmptyLatentImage", id=f"latent{i}", width=width, height=height,
-                                batch_size=1)
-            fresh = _card_picture(graph, i, model, clip, vae, negative, latent, text, new_seed,
-                                  steps, cfg, sampler_name, scheduler, width, height, denoise,
-                                  reference)
+            which = card_edits.card_model(entry, card_model)
+            if which == h3_image.H3_IMAGE:
+                if painter is None:
+                    h3_image.require()
+                    painter = h3_image.Painter(graph, h3_image.find_files(h3_files),
+                                               h3_image_megapixels)
+                h3_text, pictures, shown = _h3_card(plan if ref_order else {}, i, text, primary,
+                                                    entry, run_dir)
+                _safe_print(f"[CardEditor] Card {i + 1} with MiniMax H3 Image. Reference "
+                            f"pictures: {', '.join(shown) or 'none'}.")
+                fresh = painter.card(i, h3_text, new_seed, width, height, pictures)
+            else:
+                reference, denoise = None, 1.0
+                if ref_order:
+                    rid = (plan.get("assignment") or {}).get(str(i), ref_order[0])
+                    path = card_edits.reference_file(
+                        run_dir, rid if rid in ref_order else ref_order[0])
+                    if not path:
+                        raise ValueError(f"The reference picture of card {i + 1} ({rid}) is not "
+                                         "in the project's references folder. Queue the workflow "
+                                         "once to save the reference sheet.")
+                    reference, denoise = _load_picture(path), _card_denoise(reference_strength)
+                latent = graph.node("EmptyLatentImage", id=f"latent{i}", width=width,
+                                    height=height, batch_size=1)
+                fresh = _card_picture(graph, i, model, clip, vae, negative, latent, text,
+                                      new_seed, steps, cfg, sampler_name, scheduler, width,
+                                      height, denoise, reference)
             stored = graph.node("GAPStoreCardTry", id=f"try{i}", image=fresh.out(0),
                                 run=os.path.basename(run_dir), card=i, words=text, seed=new_seed,
                                 made_for=json.dumps(card_edits.base(prompts[i], seed, width,
-                                                                    height)))
+                                                                    height)),
+                                model=_model_name(which, painter, connected))
             done = stored if done is None else graph.node(
                 "ImageBatch", id=f"cat{i}", image1=done.out(0), image2=stored.out(0))
         return {"expand": graph.finalize(), "result": (done.out(0),)}
@@ -6427,19 +6557,20 @@ class GAPStoreCardTry:
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff}),
                 "made_for": ("STRING", {"default": "{}"}),
             },
-            "optional": {"in_use": ("IMAGE", )},
+            "optional": {"in_use": ("IMAGE", ), "model": ("STRING", {"default": ""})},
         }
 
     RETURN_TYPES = ("IMAGE", )
     FUNCTION = "store"
     CATEGORY = "Geekatplay Studio - Vladimir Chopine/VideoClipMaker"
 
-    def store(self, image, run, card, words, seed, made_for, in_use=None):
+    def store(self, image, run, card, words, seed, made_for, in_use=None, model=""):
         if run not in _list_runs():
             raise ValueError(f"Project '{run}' was not found in {_runs_root()}.")
         run_dir = os.path.join(_runs_root(), run)
         number = card_edits.add_try(run_dir, card, card_edits.to_array(image[0]),
-                                    _card_path(run_dir, card), words, seed, json.loads(made_for))
+                                    _card_path(run_dir, card), words, seed, json.loads(made_for),
+                                    model)
         _safe_print(f"[CardEditor] Card {card + 1}: picture {number} is ready. Choose it, or keep "
                     "the old one, in CLIP TABLE.")
         news = json.dumps({"run": run, "card": card, "try": number})
@@ -6887,6 +7018,21 @@ def _reference_clip_kinds(boxes, segments):
         return {}       # a mistake in a box is reported by the render node
 
 
+def _sheet_view(run_dir):
+    """The reference sheet, as the editors show it."""
+    return [{"number": n, "name": name, "view": view.replace("_", " "), "picture": _view_ref(path)}
+            for n, (path, _kind, name, view) in enumerate(_sheet_pictures(run_dir), 1)]
+
+
+def _ticked_pictures(value, sheet, most, why):
+    pictures = sorted({int(p) - 1 for p in value.get("pictures") or []})
+    if any(not 0 <= p < len(sheet) for p in pictures):
+        raise ValueError("This picture is not on the reference sheet.")
+    if len(pictures) > most:
+        raise ValueError(why)
+    return pictures
+
+
 def card_state(project, index, boxes=None):
     """Everything the card editor shows about one card, or None when it does not exist.
     `boxes` holds singing_clips and reference_clips of the workflow that is open."""
@@ -6900,7 +7046,7 @@ def card_state(project, index, boxes=None):
     written, edits = prompts[index], card_edits.load(run_dir)
     entry = card_edits.card(edits, index)
     picture = _view_ref(_card_path(run_dir, index))
-    tries = [{"n": t["n"], "words": t["words"], "seed": t["seed"],
+    tries = [{"n": t["n"], "words": t["words"], "seed": t["seed"], "model": t.get("model", ""),
               "picture": _view_ref(card_edits.try_path(run_dir, entry, t["n"]))}
              for t in entry.get("tries", [])]
     chosen = entry.get("chosen")
@@ -6909,6 +7055,7 @@ def card_state(project, index, boxes=None):
         tries.append({"n": chosen, "words": written, "seed": None, "picture": picture})
     plan = data.get("reference_plan") or {}
     names = {ref["id"]: ref.get("name") or ref["id"] for ref in plan.get("references") or []}
+    words, look = card_edits.words(entry, written), entry.get("look") or {}
     first_motion = data.get("animation_prompts") or []
     motion = card_edits.motion_prompts(edits, first_motion)
     special = _reference_clip_kinds(boxes or {}, segments)
@@ -6928,7 +7075,10 @@ def card_state(project, index, boxes=None):
             "rendered": os.path.isfile(file),
             "changed": index in card_edits.changed_cards(edits, i, file)})
     return {"run": os.path.basename(run_dir), "card": index, "total": len(prompts),
-            "words": card_edits.words(entry, written), "written": written,
+            "words": words, "written": written,
+            "models": h3_image.CHOICES, "model": look.get("model"), "sheet": _sheet_view(run_dir),
+            "pictures": [p + 1 for p in look.get("pictures", [])],
+            "automatic": [names[ref["id"]] for ref in h3_image.references_of(plan, index, words)],
             "redo": bool(entry.get("redo")), "waiting": entry.get("waiting"), "chosen": chosen,
             "tries": tries, "clips": clips,
             "reference": names.get((plan.get("assignment") or {}).get(str(index)), "")}
@@ -6965,8 +7115,7 @@ def clip_state(project, index, boxes=None):
         sings = index in _reference_choices(boxes.get("singing", ""), "", segments)
     except ValueError:
         special, sings = {}, False      # reported by the render node
-    sheet = [{"number": n, "name": name, "view": view.replace("_", " "), "picture": _view_ref(path)}
-             for n, (path, _kind, name, view) in enumerate(_sheet_pictures(run_dir), 1)]
+    sheet = _sheet_view(run_dir)
     look = special.get(index)
     seg = segments[index]
     return {"run": os.path.basename(run_dir), "clip": index, "total": len(segments),
@@ -7003,12 +7152,9 @@ def change_clip(project, index, action, value, boxes=None):
     if action == "words":
         card_edits.save_motion(run_dir, index, str(value), state["written"], files[0])
     elif action == "look":
-        pictures = sorted({int(p) - 1 for p in value.get("pictures") or []})
-        if any(not 0 <= p < len(state["sheet"]) for p in pictures):
-            raise ValueError("This picture is not on the reference sheet.")
-        if len(pictures) > MAX_REFERENCE_PICTURES:
-            raise ValueError(f"H3 takes {MAX_REFERENCE_PICTURES} reference pictures besides the "
-                             "start frame; three to six is a good number.")
+        pictures = _ticked_pictures(
+            value, state["sheet"], MAX_REFERENCE_PICTURES, f"H3 takes {MAX_REFERENCE_PICTURES} "
+            "reference pictures besides the start frame; three to six is a good number.")
         card_edits.save_look(run_dir, index, {"reference": bool(value.get("reference")),
                                               "pictures": pictures})
     elif action == "keep":
@@ -7036,6 +7182,13 @@ def change_card(project, index, action, value, boxes=None):
         number = clip["number"] - 1
         card_edits.save_motion(run_dir, number, str(value["words"]), clip["written"],
                                _clip_path(run_dir, number))
+    elif action == "look":
+        if value.get("model") not in h3_image.CHOICES:
+            raise ValueError(f"There is no model '{value.get('model')}' for cards.")
+        card_edits.save_card_look(run_dir, index, {
+            "model": value["model"], "pictures": _ticked_pictures(
+                value, state["sheet"], h3_image.MAX_PICTURES,
+                f"MiniMax H3 Image takes {h3_image.MAX_PICTURES} reference pictures.")})
     elif action == "redo":
         if value and not state["tries"]:
             raise ValueError(f"Card {index + 1} has no picture yet.")

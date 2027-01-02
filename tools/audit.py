@@ -1387,6 +1387,76 @@ try:
           "not in a saved project" in raises(n.change_card, "../x", 1, "redo", True)
           and "no picture 9" in raises(press, 1, "keep", 9))
 
+    # ---- cards with MiniMax H3 Image
+    h3i = importlib.import_module(n.__package__ + ".h3_image")
+    there_ = {"diffusion_models": ["minimax_h3_image_x.safetensors", "minimax_h3_fl2va.safetensors"],
+              "text_encoders": ["qwen3vl_32b_minimax_h3_bf16.safetensors",
+                                "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"],
+              "vae": ["minimax_h3_image_vae_fp16.safetensors", "ae.safetensors"]}
+    h3i._installed, h3i._size = there_.get, lambda folder, name: len(name) * ("bf16" in name or 0)
+    plan_ = {"references": [
+        {"id": "the_driver", "kind": "character", "name": "The Driver"},
+        {"id": "night_highway", "kind": "scene", "name": "Empty Highway at Night"},
+        {"id": "worn_sedan", "kind": "prop", "name": "The Car"}],
+        "assignment": {"0": "the_driver", "1": "worn_sedan", "2": "night_highway", "3": "night_highway"}}
+    with_ = lambda i, text: [r["id"] for r in h3i.references_of(plan_, i, text)]
+    check("H3 Image: a card gets its own reference and who and what it names",
+          with_(0, "past the driver's head, inside the sedan") == ["the_driver", "worn_sedan"]
+          and with_(1, "the gauges, and the driver's chin") == ["the_driver", "worn_sedan"]
+          and with_(2, "a worn road sign, nobody in a hurry, no screwdriver") == ["night_highway"])
+    check("H3 Image: several pictures of one person are described as one", h3i.describe(
+        [("character", "The Driver")] * 2 + [("prop", "The Car")]).strip().startswith(
+        "<Picture 1> and <Picture 2> all show The Driver: the same face")
+        and "<Picture 3> shows The Car" in h3i.describe(
+            [("character", "The Driver")] * 2 + [("prop", "The Car")]) and h3i.describe([]) == "")
+    check("H3 Image: paints near 4 megapixels in the shape of the card",
+          h3i.canvas(1024, 576, 4.0) == (2720, 1536) and h3i.canvas(3008, 1696, 0.5) == (3008, 1696))
+    files_ = h3i.find_files({})
+    check("H3 Image: automatic finds the files and not the video model", files_ == {
+        "h3_image_model": "minimax_h3_image_x.safetensors",
+        "h3_image_text_encoder": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "h3_image_vae": "minimax_h3_image_vae_fp16.safetensors"}, files_)
+    check("H3 Image: says which file is not there", "no VAE was found" in raises(
+        lambda: (setattr(h3i, "_installed", lambda f: [] if f == "vae" else there_[f]),
+                 h3i.find_files({}))) and not setattr(h3i, "_installed", there_.get)
+        and "not in your vae" in raises(h3i.find_files, {"h3_image_vae": "gone.safetensors"}))
+    named_ = json.dumps(["the driver", "gauges", "a road", "the car on a road"])
+    press(1, "redo", False)
+    h3_deck = lambda **kw: deck_nodes(**{**dict(
+        card_model=h3i.H3_IMAGE, prompt_list=named_, model=None, clip=None, vae=None, seed=70,
+        reference_images=torch.cat([grey(v) for v in (1, 2, 3)]),
+        reference_plan=json.dumps(plan_)), **kw})
+    made_ = h3_deck()
+    count_ = lambda made, kind: sum(t == kind for t, _ in made)
+    asked_ = [(i["prompt"].split("\n")[0], sum(k.startswith("images.") for k in i))
+              for t, i in made_ if t == "MiniMaxH3ImageConditioning"]
+    check("H3 Image: a deck loads the model once and no card is painted over a reference",
+          [count_(made_, k) for k in ("UNETLoader", "CLIPLoader", "VAELoader", "VAEEncode")]
+          == [1, 1, 1, 0] and asked_ == [("the driver", 1), ("gauges", 1), ("a road", 1),
+                                        ("the car on a road", 2)], asked_)
+    lazy_ = lambda **kw: cm["StoryboardCardsRender"]().check_lazy_status(**{**dict(
+        force_rerun=False, prompt_list=named_, storyboard_data=redo_json, width=16, height=16,
+        steps=1, cfg=1.0, sampler_name="euler", scheduler="simple", seed=71, negative_prompt="",
+        max_cards=9), **kw})
+    check("H3 Image: the connected models are not loaded for it",
+          lazy_(card_model=h3i.H3_IMAGE) == [] and len(lazy_()) == 3)
+    look_ = {"model": h3i.CONNECTED, "pictures": []}
+    press(2, "look", look_)
+    press(2, "redo", True)
+    both_ = h3_deck()
+    check("H3 Image: one card can be redone with the other model",
+          len(lazy_(card_model=h3i.H3_IMAGE)) == 3 and count_(both_, "VAEEncode") == 1
+          and count_(both_, "MiniMaxH3ImageConditioning") == 4
+          and count_(both_, "GAPStoreCardTry") == 1)
+    press(2, "look", {**look_, "model": h3i.H3_IMAGE})
+    both_ = deck_nodes(seed=72)
+    check("H3 Image: and the other way round", count_(both_, "MiniMaxH3ImageConditioning") == 1
+          and [i["model"] for t, i in both_ if t == "GAPStoreCardTry"] == ["minimax_h3_image_x"])
+    check("H3 Image: refuses a picture that is not on the sheet and an unknown model",
+          "not on the reference sheet" in raises(press, 2, "look", {**look_, "pictures": [99]})
+          and "no model" in raises(press, 2, "look", {"model": "x"}))
+    press(2, "redo", False)
+
     # ---- single clips
     from PIL import Image as Pic_
     for i_, v_ in enumerate((11, 22, 33)):

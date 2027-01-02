@@ -863,7 +863,7 @@
       ],
       "size": [
         460,
-        472
+        592
       ],
       "flags": {},
       "order": 18,
@@ -953,7 +953,12 @@
         "fixed",
         "text, watermark, logo, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, oversaturated",
         128,
-        0.5
+        0.5,
+        "connected model (Z-Image)",
+        "automatic",
+        "automatic",
+        "automatic",
+        4.0
       ],
       "title": "6. RENDER ALL CARDS  (one queue, built on their references)",
       "color": "#432",
@@ -1000,7 +1005,7 @@
       "type": "StoryboardCardSaver",
       "pos": [
         3630,
-        1650
+        1770
       ],
       "size": [
         460,
@@ -1049,7 +1054,7 @@
       "type": "StoryboardCardReview",
       "pos": [
         3630,
-        1970
+        2090
       ],
       "size": [
         460,

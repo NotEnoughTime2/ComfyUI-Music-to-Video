@@ -7,14 +7,19 @@
  * changed there too; they are used when those clips are rendered.
  *
  * "Render card" queues StoryboardCardRedo with the models and settings of RENDER ALL CARDS.
+ * The model and the reference pictures can be chosen for one card, next to the button.
  * It never starts a video. The window itself is in editorwindow.js.
  */
 import { DIM, EditorWindow, NEW, button, make, open, renderAlone, viewURL } from "./editorwindow.js";
 import { openClip } from "./clipeditor.js";
+import { nodesOf, valueOf } from "./project.js";
 
 // Settings the new picture shares with the deck. The rest is read from the project.
 const SHARED = ["model", "clip", "vae", "steps", "cfg", "sampler_name", "scheduler", "seed",
-  "negative_prompt", "reference_strength"];
+  "negative_prompt", "reference_strength", "card_model", "h3_image_model",
+  "h3_image_text_encoder", "h3_image_vae", "h3_image_megapixels"];
+const H3_IMAGE = "MiniMax H3 Image";
+const MAX_PICTURES = 16;
 
 export const openCard = (project, card) => open(CardEditor, project, card);
 
@@ -33,6 +38,7 @@ class CardEditor extends EditorWindow {
   noun = "picture";
 
   async saveWords() {
+    await this.sending;
     if (!this.state) return;
     const { words, clips } = this.state;
     const text = this.fields.get("words");
@@ -43,6 +49,47 @@ class CardEditor extends EditorWindow {
         await this.send("motion", { clip: clip.number, words: box.value });
       }
     }
+  }
+
+  // What the next picture is rendered with: chosen here, or else on RENDER ALL CARDS.
+  model() {
+    return this.state.model || valueOf(nodesOf("StoryboardCardsRender")[0], "card_model")
+      || this.state.models[0];
+  }
+
+  // Saves the choice at once. Words that were typed stay in their boxes.
+  choose(model, pictures) {
+    Object.assign(this.state, { model, pictures });
+    this.drawModel();
+    const number = this.number;
+    this.sending = (this.sending || Promise.resolve()).then(() => this.run(async () => {
+      if (this.number === number) await this.send("look", { model, pictures });
+    }));
+  }
+
+  drawModel() {
+    const s = this.state, h3 = this.model() === H3_IMAGE;
+    const label = make("label", { display: "flex", gap: "8px", alignItems: "center" }, "Render with");
+    const select = make("select", { font: "inherit", background: "#151a21", color: "#eef2f7",
+      border: "1px solid #3a4556", borderRadius: "5px", padding: "6px" });
+    for (const name of s.models) select.add(new Option(name, name));
+    select.value = this.model();
+    select.addEventListener("change", () => {
+      this.choose(select.value, s.pictures);
+      this.modelBox.querySelector("select").focus();
+    });
+    label.appendChild(select);
+    const gets = s.pictures.length ? `${s.pictures.length} ticked reference `
+      + `picture${s.pictures.length > 1 ? "s" : ""}` : s.automatic.join(", ") || "no pictures";
+    this.modelBox.replaceChildren(label, make("div", { color: DIM }, h3 ? `Gets: ${gets}.`
+      : s.reference ? `Painted over the reference "${s.reference}".` : ""));
+    this.pictures.replaceChildren(...(h3 ? [
+      make("div", { fontWeight: "600", marginTop: "10px" }, "Reference pictures"),
+      make("div", { color: DIM, margin: "4px 0 8px" }, s.sheet.length
+        ? "Tick who and what has to look the same. With none ticked, the card gets the main picture "
+          + "of its own reference and of every person and object named in its prompt."
+        : "This project has no reference sheet."),
+      this.sheet(MAX_PICTURES, (pictures) => this.choose(this.model(), pictures))] : []));
   }
 
   media(one, title) {
@@ -57,7 +104,7 @@ class CardEditor extends EditorWindow {
   draw() {
     const s = this.state;
     this.fields.clear();
-    const head = this.heading(s.reference ? `built on the reference "${s.reference}"` : "");
+    const head = this.heading(s.reference ? `reference: ${s.reference}` : "");
     const pictures = this.versions("This card has no picture yet. Queue the workflow to render "
       + "the deck first.");
     const words = this.field("words", "Prompt for the next picture of this card", s.words, "170px");
@@ -74,11 +121,17 @@ class CardEditor extends EditorWindow {
       () => renderCards(this.project, [s.card], this.fields.get("words").value),
       "Renders this card only, with a new seed. The picture in use stays.", tick);
 
+    this.modelBox = make("div", { display: this.shown.used ? "flex" : "none", gap: "10px",
+      alignItems: "center", flexWrap: "wrap", marginBottom: "10px" });
+    this.pictures = make("div", { display: this.shown.used ? "block" : "none" });
+    this.drawModel();
+    foot.prepend(this.modelBox);
+
     const clips = make("div", { borderTop: "1px solid #2b3340", marginTop: "8px",
       paddingTop: "10px", display: "flex", gap: "16px", flexWrap: "wrap" });
     for (const clip of s.clips) clips.appendChild(this.clip(clip));
 
-    this.box.replaceChildren(head, pictures, this.strip(), words, foot, clips);
+    this.box.replaceChildren(head, pictures, this.strip(), words, this.pictures, foot, clips);
     this.progress();
   }
 

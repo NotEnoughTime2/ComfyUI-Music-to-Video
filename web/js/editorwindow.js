@@ -320,6 +320,8 @@ export class EditorWindow {
   version(one, title, colour, press, label) {
     const box = make("div", { flex: "1 1 0", minWidth: "0" });
     box.appendChild(make("div", { color: colour, marginBottom: "6px", fontWeight: "600" }, title));
+    if (one.model) box.lastChild.appendChild(make("span", { color: DIM, fontWeight: "400" },
+      `   ${one.model}`));
     const media = this.media(one, title);
     // Low enough that the prompt is in view too.
     Object.assign(media.style, { maxWidth: "100%", maxHeight: "46vh", display: "block",
@@ -361,7 +363,8 @@ export class EditorWindow {
         cursor: "pointer", border: "1px solid "
           + (one.n === s.chosen ? USED : one === other ? NEW : "#2b3340") });
       cell.type = "button";
-      cell.title = `${one.words ?? "(words not noted)"}\n\nseed: ${one.seed ?? "the workflow's"}`;
+      cell.title = `${one.words ?? "(words not noted)"}\n\nseed: ${one.seed ?? "the workflow's"}`
+        + (one.model ? `\nmodel: ${one.model}` : "");
       const small = this.small(one);
       Object.assign(small.style, { width: "100%", display: "block", borderRadius: "2px" });
       cell.append(small, `${this.noun} ${one.n}${one.n === s.chosen ? ", in use" : ""}`);
@@ -372,6 +375,31 @@ export class EditorWindow {
       strip.appendChild(cell);
     }
     return strip;
+  }
+
+  // The reference sheet with a tick under every picture. `choose` gets the new numbers.
+  sheet(most, choose) {
+    const s = this.state;
+    const sheet = make("div", { display: "flex", gap: "8px", flexWrap: "wrap" });
+    for (const one of s.sheet) {
+      const ticked = s.pictures.includes(one.number);
+      const cell = make("label", { width: "150px", padding: "3px", borderRadius: "4px",
+        background: "#151a21", fontSize: "12px", cursor: "pointer", boxSizing: "border-box",
+        border: `2px solid ${ticked ? "#3f7fd0" : "#2b3340"}` });
+      const img = make("img", { width: "100%", display: "block", borderRadius: "2px" });
+      img.src = viewURL(one.picture) || "";
+      img.alt = "";
+      const tick = make("input", { margin: "4px 5px 0 0", verticalAlign: "middle" });
+      tick.type = "checkbox";
+      tick.checked = ticked;
+      tick.disabled = !ticked && s.pictures.length >= most;
+      tick.addEventListener("change", () => choose(tick.checked
+        ? [...s.pictures, one.number].sort((a, b) => a - b)
+        : s.pictures.filter((n) => n !== one.number)));
+      cell.append(img, tick, `${one.number}. ${one.name}, ${one.view}`);
+      sheet.appendChild(cell);
+    }
+    return sheet;
   }
 
   // A large text box that keeps what is typed when the window is drawn again.

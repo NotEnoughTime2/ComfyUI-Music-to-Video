@@ -238,26 +238,7 @@ class ClipEditor extends EditorWindow {
         ? "Tick who and what has to stay the same: three to six pictures is a good number. With "
           + "none ticked, the clip render node chooses."
         : "This project has no reference sheet."));
-      const sheet = make("div", { display: "flex", gap: "8px", flexWrap: "wrap" });
-      for (const one of s.sheet) {
-        const ticked = s.pictures.includes(one.number);
-        const cell = make("label", { width: "150px", padding: "3px", borderRadius: "4px",
-          background: "#151a21", fontSize: "12px", cursor: "pointer", boxSizing: "border-box",
-          border: `2px solid ${ticked ? "#3f7fd0" : "#2b3340"}` });
-        const img = make("img", { width: "100%", display: "block", borderRadius: "2px" });
-        img.src = viewURL(one.picture) || "";
-        img.alt = "";
-        const tick = make("input", { margin: "4px 5px 0 0", verticalAlign: "middle" });
-        tick.type = "checkbox";
-        tick.checked = ticked;
-        tick.disabled = !ticked && s.pictures.length >= MAX_PICTURES;
-        tick.addEventListener("change", () => this.choose(true, tick.checked
-          ? [...s.pictures, one.number].sort((a, b) => a - b)
-          : s.pictures.filter((n) => n !== one.number)));
-        cell.append(img, tick, `${one.number}. ${one.name}, ${one.view}`);
-        sheet.appendChild(cell);
-      }
-      parts.push(sheet);
+      parts.push(this.sheet(MAX_PICTURES, (pictures) => this.choose(true, pictures)));
     }
 
     this.pictures.replaceChildren(...parts);
