@@ -41,6 +41,93 @@ def name_of(value):
     return f"the {words}" if words else ""
 
 
+# Words that already say it is about hair (or that there is none).
+_HAIR_RE = re.compile(r"\b(?:\w*hair(?:ed|s|cut)?|bald\w*|shav\w+|buzz\w*|crew ?cut|curls|waves|locks|"
+                      r"dreadlocks|ringlets|tresses|braids?|plaits?|pigtails?|ponytail|bun|afro|mohawk|"
+                      r"mullet|bob|pixie|fringe|none|wig|hijab|turban|headscarf|hood|helmet|hat|cap)\b", re.I)
+# Where the colour and length end and the rest of the first clause begins.
+_HAIR_END_RE = re.compile(r"(?:^|\s)(?=(?:\w+ly\s+)?(?:with|on|at|in|to|under|over|around|cut|worn|tied|pulled|"
+                          r"pushed|swept|slicked|combed|parted|styled|cropped|falling|hidden|covered)(?:\s|$))", re.I)
+
+
+def _hair(text):
+    """
+    "dark brown, short on the sides" -> "dark brown hair, short on the sides".
+
+    The line is labelled "hair", so a writer leaves the word out. Inside a sentence "a man
+    with dark brown" says nothing, and H3 gets only the first clause.
+    """
+    first, comma, rest = re.match(r"([^,;]*)([,;]?)(.*)", text, re.S).groups()
+    if not first.strip() or _HAIR_RE.search(first):
+        return text
+    second = re.match(r"[^,;]*", rest)[0]
+    if re.search(r"\bhair\b", second, re.I) and len(first.split()) < 4:
+        return f"{first.strip()} {rest.strip()}"        # "short, dark brown hair"
+    end = _HAIR_END_RE.search(first)
+    at = end.start() if end else len(first)
+    return " ".join(f"{first[:at]} hair {first[at:]}".split()) + comma + rest
+
+
+_LEGWEAR = (r"(?:jeans|trousers|pants|sweatpants|slacks|chinos|khakis|corduroys|joggers|leggings|"
+            r"shorts|culottes|breeches|skirt|miniskirt)")
+_LEGWEAR_RE = re.compile(rf"\b{_LEGWEAR}\b", re.I)
+# One garment: "dark indigo jeans", "jeans with worn knees", but not "a jacket over jeans".
+_LEGS_ONLY_RE = re.compile(r"(?:(?!(?:over|under|into|on|of|to|above|below|from|like|by|at|with)\b)[\w'’/-]+\s+){0,6}"
+                           + _LEGWEAR + r"(?:\s+(?:with|in|at|on|that|rolled|cuffed|tucked|torn|ripped|worn)\b.*)?", re.I)
+
+
+def _take_legwear(text):
+    """A clothes line as (without its trousers or skirt, the trousers or skirt)."""
+    kept, legs = [], []
+    for clause in re.split(r"\s*[,;]\s*", text):
+        # "a shirt and blue jeans", but "a black and white shirt" stays in one piece.
+        pieces = re.split(r"(?:^|\s+)(and|with)\s+", clause)
+        words, rest = [pieces[0]], list(zip(pieces[1::2], pieces[2::2]))
+        in_legs = bool(_LEGS_ONLY_RE.fullmatch(pieces[0]))
+        if in_legs:
+            legs.append(words.pop())
+        for joint, piece in rest:
+            if _LEGS_ONLY_RE.fullmatch(piece):
+                in_legs = True
+                legs.append(piece)
+            elif in_legs and joint == "with":
+                legs[-1] += f" with {piece}"
+            else:
+                in_legs = False
+                words.append(f"{joint} {piece}" if words and words[0] else piece)
+        joined = " ".join(w for w in words if w)
+        if joined:
+            kept.append(joined)
+    return ", ".join(kept), ", ".join(legs)
+
+
+def _one_pair(person):
+    """
+    One pair of trousers each. A writer that lists the whole outfit under "upper" and the
+    trousers again under "lower" puts two different pairs into one card. "lower" wins;
+    trousers it does not have move there, so that a close-up does not name them.
+    """
+    look = person["look"]
+    upper, first_legs = _take_legwear(look["upper"])
+    if first_legs:
+        look["upper"] = upper
+        if not _LEGWEAR_RE.search(look["lower"]):
+            look["lower"] = ", ".join(filter(None, (first_legs, look["lower"])))
+    lower, known = look["lower"], first_legs.lower()
+    for change in person["changes"]:
+        upper, legs = _take_legwear(change.get("upper", ""))
+        if legs:
+            if upper:
+                change["upper"] = upper
+            else:
+                del change["upper"]
+            if "lower" not in change and legs.lower() != known:
+                known = legs.lower()
+                change["lower"] = ", ".join(filter(None, (legs, _take_legwear(lower)[0])))
+        lower = change.get("lower", lower)
+    person["changes"] = [c for c in person["changes"] if len(c) > 1]
+
+
 def read_cast(raw, card_count, strict=False):
     """The writer's "cast" as a clean list. `strict` refuses a vague one."""
     cast = []
@@ -65,9 +152,16 @@ def read_cast(raw, card_count, strict=False):
             worn = {part: _text(change.get(part)) for part in CLOTHES if _text(change.get(part))}
             if 1 < card <= card_count and worn:
                 changes[card] = worn
-        cast.append({"name": name, "look": look,
-                     "changes": [{"from_card": card, **changes[card]}
-                                 for card in sorted(changes)[:MAX_CHANGES]]})
+        look["hair"] = _hair(look["hair"])
+        # "tidy" tells these from casts saved before: those keep the words their cards
+        # and clips were made from.
+        person = {"name": name, "look": look, "tidy": True,
+                  "changes": [{"from_card": card, **changes[card]}
+                              for card in sorted(changes)[:MAX_CHANGES]]}
+        _one_pair(person)
+        if strict and not look["upper"]:
+            raise ValueError(f"{name} has only trousers under 'upper'")
+        cast.append(person)
     if strict and not cast:
         raise ValueError("nobody is described in 'cast'")
     return cast
@@ -107,6 +201,8 @@ def edit_cast(cast, typed, told=""):
             continue
         part, card, text = line[1].lower(), int(line[2] or 0), _text(line[3], 600)
         if card < 2:
+            if part == "hair" and person.get("tidy"):
+                text = _hair(text)
             if text or part != "who":
                 person["look"][part] = text
         elif part in CLOTHES:
