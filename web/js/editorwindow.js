@@ -294,8 +294,10 @@ export class EditorWindow {
   // The version in use, and the one to compare it with.
   get shown() {
     const { tries, chosen, waiting } = this.state;
+    // Clicking the one in use must not hide the new one, and the buttons to choose with it.
+    const look = this.look === chosen ? null : this.look;
     return { used: tries.find((t) => t.n === chosen),
-      other: tries.find((t) => t.n === (this.look ?? waiting) && t.n !== chosen) };
+      other: tries.find((t) => t.n === (look ?? waiting) && t.n !== chosen) };
   }
 
   heading(subtitle) {
