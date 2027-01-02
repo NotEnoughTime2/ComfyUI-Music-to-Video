@@ -2218,7 +2218,12 @@ class StoryboardCardSaver:
         if have < required:
             report += f"\nStill missing {required - have}. Queue again to render the rest."
         else:
-            report += "\nDeck complete - approve the cards to start video generation."
+            # This node can't see whether STOP 2 is approved, so it must not ask for that.
+            undecided = [str(i + 1) for i in card_edits.waiting(card_edits.load(run_dir))]
+            report += (f"\nDeck complete, but card {', '.join(undecided)} has a new picture to "
+                       "choose. Click it in CLIP TABLE, then queue again. No clip renders "
+                       "before that." if undecided else
+                       "\nDeck complete. STOP 2 shows whether the video can start.")
         _safe_print(f"[StoryboardCardSaver] {report}")
         # CLIP TABLE read the run folder when the queue started, before these existed.
         cards = json.dumps({"kind": "cards", "cards": {

@@ -1344,6 +1344,10 @@ try:
           and shade(1) == 10 and abs(float(kept_[0, 0, 0, 0]) * 255 - 10) < 1, state_)
     check("card editor: STOP 2 holds until one is chosen",
           stop2()[0] is not None and not torch.is_tensor(stop2()[0]) and "card 2" in stop2()[1])
+    deck_said = lambda: cm["StoryboardCardSaver"]().save_card(
+        torch.cat([grey(10 * i) for i in range(4)]), 1, redo_json, redo_run)["result"][0]
+    check("card editor: the saved deck names the card to choose, and never asks for approval",
+          "card 2 has a new picture" in deck_said() and "approve" not in deck_said(), deck_said())
     for clip_ in range(3):
         open(n._clip_path(redo_run, clip_), "w").close()
     press(1, "motion", {"clip": 2, "words": "the jacket hangs on a hook"})
@@ -1360,6 +1364,8 @@ try:
     changed_ = lambda: [r["changed"] for r in n._board_rows(segs[:3], [], redo_run)]
     check("card editor: the chosen picture is the card, and STOP 2 opens",
           shade(1) == 200 and torch.is_tensor(stop2()[0]))
+    check("card editor: after that the saved deck points to STOP 2",
+          "STOP 2 shows" in deck_said() and shade(1) == 200, deck_said())
     check("card editor: clips beside it are marked, no other", changed_() == [[2], [2], []],
           changed_())
     check("card editor: the full queue keeps the chosen picture", seeds_() == [0, 2, 3], seeds_())
