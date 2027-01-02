@@ -508,7 +508,7 @@
       ],
       "size": [
         460,
-        360
+        592
       ],
       "flags": {},
       "order": 6,
@@ -598,7 +598,12 @@
         "fixed",
         "text, watermark, logo, blurry, low quality, jpeg artifacts, deformed, extra limbs, bad anatomy, oversaturated",
         128,
-        0.5
+        0.5,
+        "connected model (Z-Image)",
+        "automatic",
+        "automatic",
+        "automatic",
+        4.0
       ],
       "title": "3. RENDER ALL CARDS  (built on their references)",
       "color": "#432",

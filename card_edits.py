@@ -70,6 +70,12 @@ def words(entry, written):
     return entry["words"] if entry.get("words") and entry.get("words_for") == written else written
 
 
+def card_model(entry, otherwise):
+    """What the next picture of this card is rendered with: the editor's choice for it, or
+    the one on the cards node."""
+    return (entry.get("look") or {}).get("model") or otherwise
+
+
 def _set_words(entry, text, written):
     entry.pop("words", None)
     entry.pop("words_for", None)
@@ -183,7 +189,14 @@ def tick(run_dir, index, on):
         data["cards"].setdefault(str(index), {})["redo"] = bool(on)
 
 
-def add_try(run_dir, index, array, card_file, text, seed, made_for):
+def save_card_look(run_dir, index, look):
+    """{"model": one of h3_image.CHOICES, "pictures": [index into the sheet]}, for the next
+    picture of this card."""
+    with _change(run_dir) as data:
+        data["cards"].setdefault(str(index), {})["look"] = look
+
+
+def add_try(run_dir, index, array, card_file, text, seed, made_for, model=""):
     """Save a new picture of this card beside the one in use. Returns its number."""
     from PIL import Image
     with _change(run_dir) as data:
@@ -192,10 +205,11 @@ def add_try(run_dir, index, array, card_file, text, seed, made_for):
         folder = os.path.join(run_dir, TRIES)
         os.makedirs(folder, exist_ok=True)
 
-        def add(used_words, used_seed):
+        def add(used_words, used_seed, used_model=""):
             number = len(tries) + 1
             tries.append({"n": number, "file": f"card_{index + 1:04d}_try_{number:02d}.png",
-                          "words": used_words, "seed": used_seed, "time": int(time.time())})
+                          "words": used_words, "seed": used_seed, "model": used_model,
+                          "time": int(time.time())})
             return number, os.path.join(folder, tries[-1]["file"])
 
         if not entry.get("chosen") and os.path.isfile(card_file):
@@ -203,7 +217,7 @@ def add_try(run_dir, index, array, card_file, text, seed, made_for):
             shutil.copyfile(card_file, path)
             entry["chosen"] = number
         entry["base"] = made_for
-        number, path = add(text, seed)
+        number, path = add(text, seed, model)
         Image.fromarray(array).save(path, compress_level=4)
         entry["waiting"] = number
         entry["redo"] = False

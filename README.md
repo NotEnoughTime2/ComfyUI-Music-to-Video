@@ -247,7 +247,7 @@ folder that contains `whisper`.
 | **ffmpeg + ffprobe** | **required** &mdash; on PATH. Joins clips, muxes your song, measures songs given by path. |
 | **librosa** | installed by the installer. Drives tempo/key/energy analysis and beat detection. Without it the pipeline still runs, minus music-based styling and beat-cutting. |
 | **Lyric transcription** | optional. Uses the first backend found: `faster-whisper`, `openai-whisper`, then **transformers** (already shipped with ComfyUI) &mdash; so it usually works with no extra install. With none, set `whisper_mode` to `none` and paste lyrics into `custom_lyrics`. |
-| **Image model** | any. The workflows ship wired for **Z-Image Turbo** (UNet + Qwen3-4B text encoder + 16-channel VAE) at 8 steps / cfg 1.0. |
+| **Image model** | any. The workflows ship wired for **Z-Image Turbo** (UNet + Qwen3-4B text encoder + 16-channel VAE) at 8 steps / cfg 1.0. Cards can also use **MiniMax H3 Image**, see step 5. |
 | **Video model** | **LTX 2.5** (distilled transformer, Gemma 3 text encoder, video + audio VAE) **or MiniMax H3** (`minimax_h3_fl2va_*`, Qwen3-VL text encoder, video + audio VAE). Pick the matching workflow; both render the song in resumable, memory-safe batches. |
 | **LLM prompt writer** | optional. Set `prompt_writer` to **local LLM** and the card and motion prompts are written by a small instruct model that has read the song, instead of by the keyword tables. Needs `transformers` + `accelerate` (both ship with ComfyUI) and an instruct checkpoint in `ComfyUI/models/LLM` or named as a HF repo id. Falls back to the tables if it cannot load, so it is never required. For a bigger model, use the **model server** writer with Unsloth Studio or Ollama. |
 
@@ -531,6 +531,25 @@ the location, tight shots on the prop). Ten cards means ten renders from one que
 `reference_strength` controls how tightly: 0 ignores the reference, 1 hugs it. 0.5 is a
 good start.
 
+**MiniMax H3 Image instead of Z-Image.** Set `card_model` on `StoryboardCardsRender` to
+*MiniMax H3 Image*. The default stays *connected model (Z-Image)*. The difference is what happens
+with the references:
+
+* Z-Image paints over **one** reference picture, so its pose and camera angle can shine through.
+* H3 Image only looks at its reference pictures, and takes several. Each card gets the main picture
+  of its own reference and of every person and object its prompt names, up to 16. The prompt says
+  what each picture shows; `card_prompts.txt` has the text that was sent.
+
+It needs ComfyUI 0.45 or newer and three files from
+[Comfy-Org/MiniMax-H3-Image](https://huggingface.co/Comfy-Org/MiniMax-H3-Image): the image model
+(`diffusion_models`), the VAE (`vae`) and the Qwen3-VL text encoder (`text_encoders`), which is the
+same one MiniMax H3 video uses. On *automatic* the node finds them by name; choose others in the
+`h3_image_...` boxes. They are only loaded when this model is used, and the connected Z-Image models
+are not loaded then. It always renders with 6 steps and cfg 1, so `steps`, `cfg`, the sampler,
+`negative_prompt` and `reference_strength` have no effect. `h3_image_megapixels` is the size it
+paints at before the card is scaled down. The reference sheet itself is still rendered with the
+connected model.
+
 ### 6. Stop 2 &mdash; review the deck
 
 `StoryboardCardReview` checks the deck against the card count the timeline requires and
@@ -543,6 +562,9 @@ picture, the prompt it is rendered from and the clips that use it.
   runs, so it also works while a stop is paused, and in a project you opened again.
 * The new picture appears beside the old one. The old one stays in use until you press
   **Use this one**. Every try is kept in `<run>/card_tries/`, and you can go back to any of them.
+* **Render with** chooses the model for this one card, so you can make it with both and compare.
+  Every try says which model made it. With MiniMax H3 Image you can also tick the pictures of the
+  reference sheet it gets.
 * **redo**, under each card in the table, marks a card. **Render ticked cards** renders all marked
   ones, and so does a normal queue. STOP 2 lets no clip start while a new picture waits for your
   choice, also when it is approved.
