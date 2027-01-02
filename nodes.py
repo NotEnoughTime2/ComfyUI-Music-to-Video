@@ -3344,6 +3344,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
 
         theme = _song_theme(segments)
         card_prompts = animation_prompts = references = ref_assignment = story = None
+        checks = written.get("checks") if written else None
         writer_used = "rule tables"
         h3_motions = None
 
@@ -3376,7 +3377,9 @@ class StoryboardPromptGenerator(ForceRerunMixin):
                 fresh = {"told": character_look, "cast": reading["cast"],
                          "shots": reading.get("shots"), "cards": card_prompts,
                          "motions": animation_prompts, "references": references,
-                         "assignment": ref_assignment, "subject": subject, "setting": setting}
+                         "assignment": ref_assignment, "subject": subject, "setting": setting,
+                         "checks": reading.get("checks")}
+                checks = fresh["checks"]
                 resume_cache.save_json(looks_key, fresh)
                 written = fresh if fresh["cast"] else None
             except Exception as exc:
@@ -3533,6 +3536,7 @@ class StoryboardPromptGenerator(ForceRerunMixin):
         story_text = _story_sheet(story, segments)
         sheet = ((characters.sheet(cast) + "\n\n" if cast else "")
                  + (story_text + "\n\n" if story_text else "")
+                 + _check_sheet(checks)
                  + _reference_sheet(references, ref_assignment, card_count) + "\n\n"
                  + _card_sheet(segments, card_count, card_prompts,
                             [(direction or "nothing typed on this node - the model decided")
@@ -5070,6 +5074,29 @@ def _build_card_prompt(index, card_count, seg, visual_style, model_tokens, is_fi
     seg["_visual_note"] = (f"{role}: " + (", ".join(keywords) if keywords else "instrumental"))
     return prompt
 
+
+
+def _check_sheet(checks):
+    """What the second look at the cards changed, above the cards themselves."""
+    if not checks:
+        return ""
+    bar = "=" * 78
+    fixed, unchecked = checks["fixed"], checks["unchecked"]
+    rows = [bar, " SECOND LOOK - the finished cards, read again for contradictions", bar]
+    if fixed:
+        rows += [f" {len(fixed)} card(s) corrected: " + ", ".join(str(f["card"]) for f in fixed),
+                 " The corrected text is under each card below. This is what it replaced.", ""]
+        for f in fixed:
+            for label, text in ((f"[CARD {f['card']:03d}]", f["problem"]), ("  WAS:", f["before"])):
+                for j, line in enumerate(_wrap(text, 62, 0).split("\n")):
+                    rows.append(f"{label if j == 0 else '':<11} {line}".rstrip())
+            rows.append("")
+    elif not unchecked:
+        rows.append(" No contradictions found. Every card is as it was first written.")
+    if unchecked:
+        rows += [" " + _wrap("NOT checked, because the model gave no usable answer: card(s) "
+                       + ", ".join(map(str, unchecked)) + ". They are as first written.", 76, 1)]
+    return "\n".join(rows + [bar]) + "\n\n"
 
 
 def _card_sheet(segments, card_count, prompts, notes):

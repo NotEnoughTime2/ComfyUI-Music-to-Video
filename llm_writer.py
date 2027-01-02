@@ -17,6 +17,7 @@ without drifting or truncating:
                  what recurs, what the palette is. Small output.
   B. k calls   - card + motion prompt per segment, in batches, each batch given
                  stage A as context so the deck stays coherent across the song.
+                 Then the finished cards are read once more for contradictions.
 
 Every failure path raises LLMUnavailable. A missing model, an out-of-memory
 card or a reply that will not parse must never kill a queue - the caller drops
@@ -636,9 +637,14 @@ Rules for the view (the image model draws exactly what it says and guesses the r
   through the windshield, looking inside at the man in the driver's seat" is clear.
   So is "From the hallway, through the open door, looking into the kitchen at the
   woman sitting at the table".
-- In a mirror shot, say where the mirror is, and whether the subject is seen only in
-  the mirror or also in front of it.
-- One camera position per card, and everything in the card must be visible from it.
+- One camera position per card. Choose it first, then write only what can be seen from
+  there. Somebody seen from behind has no visible face; hands at the edge of a close-up
+  have no face either.
+- No mirror, reflection or screen that shows what the camera cannot see directly: that is
+  a second camera position in one picture. Only when the reflection itself is the shot,
+  say where the mirror is, and describe the person in the mirror and nowhere else.
+- The card is one frozen moment. No camera movement ("then tilting up"), no "before" and
+  "after". Movement belongs in the motion prompt.
 - With nobody in the frame, say where the main object or place is instead. For
   abstract art, say how the composition fills the frame instead.
 """
@@ -727,6 +733,149 @@ def _join_view(view, card):
     if not view or card.lower().startswith(view.rstrip(".").lower()):
         return card
     return _clean(view + ("" if view[-1] in ".!?" else ".") + " " + card, 1100)
+
+
+# --------------------------------------------------------------------------
+# The second look - the finished cards once more, with one narrow question.
+#
+# A writer that invents a card also has to keep its viewpoint straight, and it cannot
+# see the next card yet. Checking a finished card beside its neighbours is easier.
+
+CHECK_BATCH_SIZE = 6
+
+_CHECK_SYSTEM = """You check the picture prompts of a music video before they are drawn.
+
+Every picture is drawn on its own from its text alone, and the clip between two pictures
+moves from one to the next. Read each card beside the cards around it and ask:
+
+1. Is there exactly one camera position, with the camera either inside or outside, on one
+   side, and not moving?
+2. Can everything in the text be seen from there? A face that is turned away, hidden or
+   outside the frame cannot. Nor can a second view in a mirror, in glass or on a screen:
+   "from the dashboard, looking at his hands on the wheel, his face in the rearview
+   mirror" needs two cameras.
+3. Does it agree with the cards just before and after it: what each person wears, where
+   they sit or stand, which side of a vehicle or room we see, and which way things travel
+   across the picture? A change that the story shows is no mistake, and neither is a new
+   shot size, camera angle or place.
+
+Reply with a single JSON array, nothing else. One entry for each card that FAILS, and no
+entry for a card that is fine. When every card is fine, reply [].
+
+[
+  {"number": <the number of the card>,
+   "problem": "what was wrong, in one short plain sentence",
+   "view": "the corrected first sentence: shot size and angle, where the camera is, what
+            it looks through or past, and where the subject is",
+   "card": "the corrected rest of the prompt",
+   "motion": "the movement, corrected only where it no longer fits the new picture"}
+]
+
+When you correct a card:
+- Keep its idea, its moment, its light and its style words. Keep the camera position that
+  serves the idea best and remove what cannot be seen from it.
+- Keep everything that was right, word for word. Do not make a card prettier or shorter.
+- When two neighbours disagree, correct only one of them, so that it fits the others.
+- Correct only the cards listed under CARDS TO CHECK.
+"""
+
+
+def _check_system(cast=None):
+    rules = _STAGE_B_SYSTEM[_STAGE_B_SYSTEM.index("Rules for the view"):]
+    return _CHECK_SYSTEM + "\n" + rules + (_PEOPLE_RULES if cast else "")
+
+
+def _check_brief(shots, indices):
+    def card(i, full=True):
+        shot = shots[i]
+        row = f"  card {i + 1}: {shot['card']}"
+        if full and shot.get("people") is not None:
+            row += f"\n    people: {json.dumps(shot['people'])}"
+        return row + (f"\n    motion: {shot['motion']}" if full else "")
+
+    rows = []
+    if indices[0] - 1 in shots:
+        rows += ["THE CARD BEFORE THESE (only to compare)", card(indices[0] - 1, False)]
+    rows += ["CARDS TO CHECK"] + [card(i) for i in indices]
+    if indices[-1] + 1 in shots:
+        rows += ["THE CARD AFTER THESE (only to compare)", card(indices[-1] + 1, False)]
+    return "\n".join(rows)
+
+
+def _read_corrections(obj, indices, shots, cast=None):
+    """{index: (problem, corrected shot)}. What is not clearly a correction is left out."""
+    if isinstance(obj, dict):
+        obj = next((v for v in obj.values() if isinstance(v, list)), [obj] if obj else [])
+    if not isinstance(obj, list):
+        raise ValueError("the check did not return an array")
+    out = {}
+    for raw in obj:
+        if not isinstance(raw, dict):
+            continue
+        problem = _clean(raw.get("problem"), 300)
+        view, text = _clean(raw.get("view"), 400), _clean(raw.get("card"))
+        try:
+            idx = int(raw.get("number")) - 1
+        except (TypeError, ValueError):
+            continue            # a guess could overwrite the wrong card
+        if idx not in indices or idx in out or not (problem and view and text):
+            continue
+        old = shots[idx]
+        card = _join_view(view, text)
+        if card == old["card"]:
+            continue
+        new = dict(old, card=card, motion=_clean(raw.get("motion")) or old["motion"])
+        if cast:
+            people = characters.read_people(raw.get("people"), cast)
+            new.update(view="" if card == text else view, text=text,
+                       people=old["people"] if people is None else people)
+        out[idx] = (problem, new)
+    return out
+
+
+def check_cards(writer, shots, context="", direction="", cast=None):
+    """
+    Let the model read the finished cards once more and correct those that contradict
+    themselves or their neighbours. Changes `shots` and returns what it did:
+    {"fixed": [{"card", "problem", "before"}], "unchecked": [card numbers]}.
+
+    A check that fails leaves the cards as they were written. They are usable, so it
+    never stops the run.
+    """
+    done = {"fixed": [], "unchecked": []}
+    order = sorted(shots)
+    for start in range(0, len(order), CHECK_BATCH_SIZE):
+        indices = order[start:start + CHECK_BATCH_SIZE]
+        # The card before these is the corrected one.
+        user = "\n\n".join(filter(None, (context, _check_brief(shots, indices), direction)))
+        found = None
+        for attempt in range(2):
+            try:
+                reply = writer.chat(_check_system(cast), user,
+                                    max_new_tokens=400 * len(indices) + 200,
+                                    seed_offset=9000 + start + attempt)
+            except RuntimeError as exc:         # the next call would fail as well
+                _safe_print(f"[LLMWriter] The check of the cards stopped: {exc}")
+                done["unchecked"] += [i + 1 for i in order[start:]]
+                return done
+            try:
+                found = _read_corrections(extract_json(reply), indices, shots, cast)
+                break
+            except (ValueError, TypeError) as exc:
+                _safe_print(f"[LLMWriter] Checking cards {indices[0] + 1}-{indices[-1] + 1}, "
+                            f"attempt {attempt + 1} unusable ({exc}).")
+        if found is None:
+            done["unchecked"] += [i + 1 for i in indices]
+            continue
+        for idx in sorted(found):
+            problem, new = found[idx]
+            done["fixed"].append({"card": idx + 1, "problem": problem,
+                                  "before": shots[idx]["card"]})
+            shots[idx] = new
+        _safe_print(f"[LLMWriter] Checked cards {indices[0] + 1}-{indices[-1] + 1}: "
+                    + (f"corrected {', '.join(str(i + 1) for i in sorted(found))}." if found
+                       else "no contradictions found."))
+    return done
 
 
 def _validate_stage_b(obj, expected_indices, valid_ref_ids, strict=False, cast=None):
@@ -1005,6 +1154,7 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
     shots only name them. plan["shots"] then has the parts cards_with_people() and
     motions_with_people() put together; the returned cards and the H3 motions are still
     without the descriptions. `character_look` is what the user wants them to look like.
+    plan["checks"] says which cards the second look corrected (see check_cards).
     """
     data = json.loads(storyboard_data) if isinstance(storyboard_data, str) else dict(storyboard_data)
     segments = data.get("segments") or []
@@ -1102,6 +1252,13 @@ def write_storyboard(storyboard_data, model_name, seed=0, temperature=0.85,
             shots.update(got)
             _safe_print(f"[LLMWriter] Wrote cards {indices[0] + 1}-{indices[-1] + 1} "
                         f"({len(shots)}/{len(work)}).")
+
+        # An abstract card has no camera position or clothes to contradict.
+        # The plan goes along without its last line, which asks to write, not to check.
+        facts = _plan_summary(plan, follow_song).split("Write the plan's style")[0].rstrip()
+        plan["checks"] = (None if str(approach).startswith("Abstract") else
+                          check_cards(writer, shots, "\n\n".join(filter(None, (note, facts))),
+                                      direction, cast))
 
         if h3:
             try:
