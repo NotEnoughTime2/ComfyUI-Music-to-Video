@@ -240,6 +240,67 @@ for chained in (True, False):
               and part["save%d" % i]["video"][0].endswith("vid%d" % i)
               for i in range(len(song))))
 
+# ---- 4b2. no standstill at the cuts: later_end_card and carry_motion ---------------
+def h3_song(run=None, count=len(song), **kw):
+    made = MM.render_segments(False, "M", "C", "V", "A", torch.zeros((len(song) + 1, 32, 32, 3)),
+                              json.dumps(["p"] * len(song)), json.dumps({"segments": song}),
+                              run or tempfile.mkdtemp(prefix="audit_move_"), 768, 512, 24, 5, 8,
+                              "res_multistep", "simple", segments_per_queue=count, **kw)
+    return {k.split(".")[-1]: v["inputs"] for k, v in made["expand"].items()}
+
+
+usual, last_ = h3_song(), len(song) - 1
+both = h3_song(later_end_card="17 frames later", carry_motion=True)
+for label, part in (("later card", h3_song(later_end_card="34 frames later")),
+                    ("motion", h3_song(carry_motion=True)), ("both", both)):
+    check("no stops, %s: the song is still filled exactly" % label, all(
+        part["cut%d" % i]["length"] == usual["cut%d" % i]["length"]
+        and part["cut%d" % i]["batch_index"] + part["cut%d" % i]["length"]
+        <= part["cond%d" % i]["length"] and (part["cond%d" % i]["length"] - 5) % 17 == 0
+        for i in range(len(song))))
+    check("no stops, %s: the prompt names the time of the end card" % label, all(
+        "%.2f-second mark" % (part["cond%d" % i]["length"] / 24) in part["cond%d" % i]["prompt"]
+        for i in range(len(song))))
+later = h3_song(later_end_card="34 frames later")
+check("later_end_card: 34 frames further, except at the end of the song", [
+    later["cond%d" % i]["length"] - usual["cond%d" % i]["length"] for i in range(len(song))]
+    == [34] * last_ + [0])
+check("carry_motion: clip 1 starts as usual", "motion0" not in both
+      and both["cond0"]["length"] == usual["cond0"]["length"] + 17)
+check("carry_motion: the 5 frames before the cut are pinned, and cut off again", all(
+    both["tail%d" % i]["batch_index"] == both["cut%d" % (i - 1)]["length"] - 5
+    and both["tail%d" % i]["image"][0].endswith("cut%d" % (i - 1))
+    and both["sM%d" % i]["image"][0].endswith("tail%d" % i)
+    and both["motion%d" % i]["frame_idx"] == 0
+    and both["guide%d" % i]["conditioning"][0].endswith("motion%d" % i)
+    and both["cut%d" % i]["batch_index"] == 5 for i in range(1, len(song))))
+check("carry_motion: the clip's sound loses those frames too", all(
+    abs(both["atrim%d" % i]["start_index"] - 5 / 24) < 1e-9
+    and both["vid%d" % i]["audio"][0].endswith("atrim%d" % i) for i in range(1, len(song))))
+check("both boxes off change nothing", not [k for k in usual if re.match("tail|sM|motion|atrim", k)])
+check("carry_motion needs seamless_chain", not [
+    k for k in h3_song(carry_motion=True, seamless_chain=False) if k.startswith("motion")])
+if shutil.which("ffmpeg"):      # a clip of an earlier queue: its frames come from the disk
+    from PIL import Image
+    moving = tempfile.mkdtemp(prefix="audit_tail_")
+    os.makedirs(os.path.join(moving, "clips"))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "color=black:s=64x32:r=24:d=5.708,format=gray,geq=lum='N'", "-pix_fmt", "yuv420p",
+                    os.path.join(moving, "clips", "clip_001.mp4")], check=True)
+    Image.new("RGB", (64, 32), (200, 200, 200)).save(
+        os.path.join(moving, "clips", "handoff_001.png"))
+    got = h3_song(moving, 1, carry_motion=True)
+    shades = [round(float(f.mean()) * 255) for f in got["sM1"]["image"]]
+    steps_ = [b - a for a, b in zip(shades, shades[1:4])]
+    check("carry_motion: a saved clip gives its last frames in order, then the handoff picture",
+          len(shades) == 5 and shades[4] == 200 and steps_ == sorted(steps_) and min(steps_) >= 0
+          and sum(steps_) >= 2 and shades[3] > 120, shades)
+    check("carry_motion: such a clip drops the 5 frames as well", got["cut1"]["batch_index"] == 5)
+    open(os.path.join(moving, "clips", "clip_001.mp4"), "wb").write(b"broken")
+    got = h3_song(moving, 1, carry_motion=True)
+    check("carry_motion: an unreadable clip falls back to the last frame",
+          "motion1" not in got and got["cut1"]["batch_index"] == 1)
+
 
 # ---- 4c. singing and reference clips (ref2va) --------------------------------
 def raises(fn, *a, **k):
@@ -1481,6 +1542,11 @@ try:
         only_(plain_, "SegmentNowRendering")[0]["end_image"].mean()) * 255 - 22) < 1)
     check("clip editor: with a card as its end nothing is held",
           not only_(redo_clip("card"), "MiniMaxH3AddGuide"))
+
+    length_ = lambda *a, **k: only_(redo_clip(*a, **k), "MiniMaxH3ImageToVideo")[0]["length"]
+    check("clip editor: later_end_card moves a card, not a frame that must fit or a free end", [
+        length_(e, clip=1, later_end_card="17 frames later") - length_(e, clip=1)
+        for e in ("card", "next", "free")] == [17, 0, 0])
 
     finish_(plain_)
     now_ = of_(1)

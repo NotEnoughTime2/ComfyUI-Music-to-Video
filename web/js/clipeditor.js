@@ -15,7 +15,7 @@ import { nodesOf, valueOf } from "./project.js";
 
 const SHARED = ["clip", "video_vae", "audio_vae", "width", "height", "fps", "steps",
   "sampler_name", "scheduler", "save_untrimmed", "singing_clips",
-  "reference_clips", "reference_pictures"];
+  "reference_clips", "reference_pictures", "later_end_card", "carry_motion"];
 const MAX_PICTURES = 8;
 
 export const openClip = (project, clip) => open(ClipEditor, project, clip);
