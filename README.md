@@ -61,6 +61,8 @@ adapted to run on AMD GPUs with ROCm.
   follow MiniMax's prompt guide and its camera terms. LTX prompts are unchanged.
 - **Camera position in every card:** the LLM now says where the camera and the person are, so
   fewer cards show the person on the wrong side of a window.
+- **[A second look at the cards](#a-second-look-at-the-cards):** the LLM reads its finished cards
+  again, beside their neighbours, and corrects the ones that contradict themselves.
 - **[The same person in every card](#what-the-people-look-like):** the LLM describes each person
   once, down to the eyes and ears, and those words go into every card and the reference sheet, with
   a short form in the MiniMax H3 prompts. You can change them at STOP 1 without rewriting the shots.
@@ -352,6 +354,19 @@ and table prose in one storyboard reads worse than either on its own.
 it looks through and where the person is, because the image model guesses whatever is left out.
 Projects that already have prompts keep them. To write new ones, turn on *RERUN this step* or
 change `llm_seed`.
+
+#### A second look at the cards
+
+When all cards are written, the model reads them once more, six at a time and with the cards on
+either side. It asks three things: is there one camera position, can everything in the text be seen
+from there, and do clothes, seats and the direction of travel agree with the cards around it? Only
+cards that fail are corrected. This takes one more model call per six cards, and a second one if the
+answer is unusable.
+
+The card sheet lists each correction under SECOND LOOK while STOP 1 is paused: the card, what was
+wrong and the text it replaced. The model can be wrong here too, so read the list before you
+continue. If the check fails, the cards stay as first written and the list says so. The Abstract
+approach is not checked, and projects that already have prompts keep them.
 
 #### What the people look like
 

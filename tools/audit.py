@@ -951,8 +951,8 @@ check("LLM: H3 pass is told what the subjects look like", FakeWriter.subjects)
 check("LLM: H3 prompts are saved", ask(h3_flow)[1:] == (h3_moves, 0))
 check("LLM: LTX is still served its own", ask(ltx_flow)[1:] == (ltx_moves, 0))
 fresh = ask(h3_flow, llm_seed=1)
-# One call more than the passes: this writer describes nobody, so it is asked once again.
-check("LLM: a new set for H3 is written in one session", fresh[2] == 5 and all(map(h3_shaped, fresh[1])), fresh[2])
+# Plan (asked twice), cards, second look, H3 (asked twice). This writer describes nobody, so it is asked once again.
+check("LLM: a new set for H3 is written in one session", fresh[2] == 6 and all(map(h3_shaped, fresh[1])), fresh[2])
 
 
 class StageWriter(FakeWriter):
@@ -1120,6 +1120,65 @@ names_ = lw._validate_stage_a({"subject": "a", "setting": "b", "references": [
         ("The Car", "a guitar", "Theatre Door", "An", "Anna"))]})["references"]
 check("reference names carry no article", [r["name"] for r in names_][1:]
       == ["Car", "guitar", "Theatre Door", "An", "Anna"], names_)
+
+# The second look: card 2 contradicts itself, and the model corrects only that one.
+class CheckWriter(CastWriter):
+    answer = [{"number": 2, "problem": "The face cannot be seen from behind.", "view": "From the back seat",
+               "card": "The driver grips the wheel.", "motion": "the car turns", "people": {"the driver": "hands"}},
+              {"number": 3, "problem": "", "view": "x", "card": "no reason given"},
+              {"number": 9, "problem": "p", "view": "x", "card": "no such card"},
+              {"problem": "p", "view": "x", "card": "no number"}]
+
+    def chat(self, system, user, **kw):
+        if system.startswith(lw._CHECK_SYSTEM):
+            looks_calls.append((system, user))
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
+        return super().chat(system, user, **kw)
+
+
+lw._open_writer = lambda *a, **k: CheckWriter()
+second_ = looks(llm_seed=20, workflow_prompt=ltx_flow)
+plain_ = second_[0]
+check("second look: only the card that failed is changed", plain_[0] == cards_[0] and plain_[2:] == cards_[2:]
+      and plain_[1].startswith("From the back seat. The driver is") and "grips the wheel" in plain_[1]
+      and "leather jacket" in plain_[1] and "jeans" not in plain_[1], plain_)
+check("second look: its motion goes along", second_[1] == ["m", "the car turns", "m"], second_[1])
+check("second look: STOP 1 lists the change", "1 card(s) corrected: 2" in second_[3]
+      and "The face cannot be seen from behind." in second_[3] and "VIEW2. The driver waits." in second_[3], second_[3][:1500])
+asked_ = [c for c in looks_calls if c[0].startswith(lw._CHECK_SYSTEM)]
+check("second look: one question, with the cast and the rules", len(asked_) == 1 and "PEOPLE (" in asked_[0][1]
+      and "One camera position per card" in asked_[0][0] and "Write the plan's style" not in asked_[0][1])
+check("second look: saved", looks(llm_seed=20, workflow_prompt=ltx_flow) == (*second_[:4], 0))
+typed2_ = looks("hair: red", llm_seed=20, workflow_prompt=ltx_flow)
+check("second look: still listed after the description is edited", typed2_[4] == 0
+      and "corrected: 2" in typed2_[3] and "red hair" in typed2_[0][0], typed2_[3][:900])
+check("second look: H3 is written from the corrected card", looks(llm_seed=21) and any(
+      "Picture 1: From the back seat" in c[1] for c in looks_calls))
+check("second look: not for Abstract", not any(c[0].startswith(lw._CHECK_SYSTEM) for c in looks_calls)
+      if looks(prompt_approach=n.PROMPT_APPROACHES[2]) else False)
+for seed_, answer_, words_, calls_ in ((22, [], "No contradictions found", 1), (23, "I think they are fine", "NOT checked", 2),
+                                       (24, RuntimeError("gone"), "NOT checked", 1)):
+    CheckWriter.answer = answer_
+    got_ = looks(llm_seed=seed_, workflow_prompt=ltx_flow)
+    check("second look: cards stay after " + repr(answer_), got_[0] == cards_ and words_ in got_[3] and sum(
+        c[0].startswith(lw._CHECK_SYSTEM) for c in looks_calls) == calls_, got_[3][:900])
+
+
+class Recorder:
+    asked = []
+
+    def chat(self, system, user, **kw):
+        self.asked.append(user)
+        return json.dumps([{"number": 6, "problem": "p", "view": "v", "card": "new six"}])
+
+
+deck_ = {i: {"card": f"old {i + 1}.", "motion": "m", "reference_id": None} for i in range(8)}
+done_ = lw.check_cards(Recorder(), deck_)
+check("second look: batches see their neighbours, corrected ones included", len(Recorder.asked) == 2
+      and "AFTER THESE (only to compare)\n  card 7: old 7" in Recorder.asked[0] and "card 6: v. new six" in Recorder.asked[1]
+      and [f["card"] for f in done_["fixed"]] == [6] and deck_[5]["card"] == "v. new six", (Recorder.asked, done_))
 
 lw._open_writer = lambda *a, **k: ShelfWriter()
 old_, real_direct = n._OLD_STAGE_APPROACHES[0], lw.build_direction
