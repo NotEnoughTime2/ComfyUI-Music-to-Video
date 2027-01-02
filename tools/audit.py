@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import weakref
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -767,6 +768,25 @@ for i in range(9):
     open(os.path.join(rd8, "clips", "clip_%03d.mp4" % (i + 1)), "wb").write(b"x")
 check("H3 is not requested for a finished song",
       MM.check_lazy_status(storyboard_data=long_song, run_dir=rd8) == [])
+
+
+class OldModel:     # held only by a reference cycle, as the model of a finished job is
+    def __init__(self):
+        self.me = self
+
+
+REDO_MODELS = {"StoryboardCardRedo": ["model", "clip", "vae"],
+               "StoryboardClipRedo": ["model", "clip", "video_vae", "audio_vae"]}
+for name_, wants_ in REDO_MODELS.items():
+    redo_ = cm[name_]
+    given_ = redo_.INPUT_TYPES()["required"]
+    check(f"{name_}: its models wait until the node asks",
+          all(given_[k][1].get("lazy") for k in wants_))
+    old_ = weakref.ref(OldModel())
+    check(f"{name_}: the finished job's model goes before the new one loads",
+          redo_().check_lazy_status(**dict.fromkeys(wants_)) == wants_ and old_() is None)
+    check(f"{name_}: asks for nothing once the models are there",
+          redo_().check_lazy_status(**dict.fromkeys(wants_, "M")) == [])
 
 # ---- MiniMax H3 prompt format ------------------------------------------------
 h3 = importlib.import_module(os.path.basename(PACK) + ".h3_prompt")

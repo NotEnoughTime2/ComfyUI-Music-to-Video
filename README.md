@@ -43,6 +43,7 @@ adapted to run on AMD GPUs with ROCm.
   does the same for the ref2va model.
 - **[H3 loads once](#7-video--resumable-memory-safe-batches):** with `--cache-none`, MiniMax H3
   renders the whole song in one queue, and models a queue does not use are no longer loaded.
+  Jobs waiting in the queue no longer hold two copies of H3 while one job follows another.
 - **[Cuts stay on the song](#8-final-cut):** every clip fills exactly its part of the song.
   Before, H3 clips came out 1-3 frames short and a 172 s song ended 3.8 s early.
 - **[Spare footage](#7-video--resumable-memory-safe-batches):** every H3 clip is also saved
